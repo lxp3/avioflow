@@ -360,6 +360,8 @@ namespace avioflow
       throw std::runtime_error("Could not find decoder");
 
     codec_ctx_.reset(avcodec_alloc_context3(codec));
+    if (!codec_ctx_)
+      throw std::runtime_error("Could not allocate decoder codec context");
     check_av_error(
         avcodec_parameters_to_context(codec_ctx_.get(), stream->codecpar),
         "Could not copy codec params");
@@ -765,6 +767,8 @@ namespace avioflow
 
   AVFrame *SingleStreamDecoder::decode_next_frame()
   {
+    if (mode_ == Mode::None)
+      return nullptr;
     if (mode_ == Mode::Stream && is_raw_pcm_input_format(options_.input_format))
     {
       return read_raw_pcm_frame();
@@ -835,6 +839,9 @@ namespace avioflow
       return decoded;
     }
 #endif
+
+    if (!fmt_ctx_ || !codec_ctx_ || !avcodec_is_open(codec_ctx_.get()))
+      throw std::runtime_error("Decoder codec context is not initialized");
 
     while (true)
     {

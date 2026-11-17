@@ -8,8 +8,51 @@
 #include <iostream>
 #include <thread>
 #include <vector>
+#include <stdexcept>
 
 using namespace avioflow;
+
+void require(bool condition) {
+  if (!condition) throw std::runtime_error("Online decoder check failed");
+}
+
+void test_empty_stream() {
+  for (const auto *format : {"s16le", "wav", "mp3"}) {
+    AudioStreamOptions options;
+    options.input_format = format;
+    options.input_sample_rate = 16000;
+    options.input_channels = 1;
+    AudioDecoder decoder(options);
+    require(!decoder.get_frame());
+    require(!decoder.get_frame());
+    decoder.feed(nullptr, 0);
+    require(!decoder.get_frame());
+    decoder.flush();
+    require(!decoder.get_frame());
+    require(!decoder.get_frame());
+    require(decoder.is_finished());
+  }
+}
+
+void test_resampled_tail() {
+  AudioStreamOptions options;
+  options.input_format = "s16le";
+  options.input_sample_rate = 8000;
+  options.input_channels = 1;
+  options.output_sample_rate = 16000;
+  AudioDecoder decoder(options);
+  std::vector<uint8_t> pcm(1600, 32);
+  decoder.feed(pcm.data(), pcm.size());
+  size_t total = 0;
+  while (auto frame = decoder.get_frame()) total += frame.num_samples;
+  decoder.flush();
+  size_t tail = 0;
+  while (auto frame = decoder.get_frame()) tail += frame.num_samples;
+  require(tail > 0);
+  require(total + tail == 1600);
+  require(!decoder.get_frame());
+  require(!decoder.get_frame());
+}
 
 const std::string MP3_PATH = "public/wavs/TownTheme.mp3";
 const std::string WAV_PATH = "public/wavs/zh.wav";
@@ -76,7 +119,7 @@ void simulate_streaming(const std::string &test_name, const std::string &file_pa
   }
 
   std::cout << "  Push count: " << push_count << ", Total samples: " << total_decoded << std::endl;
-  assert(total_decoded > 0);
+  require(total_decoded > 0);
 }
 
 void test_online_mp3() {
@@ -127,7 +170,7 @@ void test_online_pcm_fallback() {
       total_decoded += frame.num_samples;
   }
   std::cout << "  Fallback test finished. Total samples: " << total_decoded << std::endl;
-  assert(total_decoded > 0);
+  require(total_decoded > 0);
 }
 
 void test_online_pcm_8k_small_chunks() {
@@ -167,12 +210,14 @@ void test_online_pcm_8k_small_chunks() {
     }
 
     std::cout << "  Chunk " << chunk_size << " bytes: " << total_decoded << " samples" << std::endl;
-    assert(total_decoded == static_cast<size_t>(sample_rate * seconds));
+    require(total_decoded == static_cast<size_t>(sample_rate * seconds));
   }
 }
 
 int main() {
   try {
+    test_empty_stream();
+    test_resampled_tail();
     test_online_mp3();
     test_online_wav();
     test_online_pcm_fallback();
