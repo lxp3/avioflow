@@ -1,0 +1,38 @@
+function(avioflow_test name source)
+    add_executable(${name} ${source})
+    target_link_libraries(${name} PRIVATE avioflow)
+    set_target_properties(${name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+    add_test(NAME ${name} COMMAND ${name} "${PROJECT_SOURCE_DIR}/public/wavs")
+endfunction()
+avioflow_test(c_api_test c_api.c)
+avioflow_test(audio_test audio.cpp)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    foreach(abi IN ITEMS 0 1)
+        avioflow_test(consumer_abi${abi} consumer.cpp)
+        target_compile_definitions(consumer_abi${abi} PRIVATE _GLIBCXX_USE_CXX11_ABI=${abi})
+    endforeach()
+endif()
+find_program(FFMPEG_EXECUTABLE ffmpeg)
+find_program(FFPROBE_EXECUTABLE ffprobe)
+if(FFMPEG_EXECUTABLE AND FFPROBE_EXECUTABLE)
+    add_executable(media_test media.cpp)
+    target_link_libraries(media_test PRIVATE avioflow)
+    set_target_properties(media_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+    add_test(NAME media COMMAND ${CMAKE_COMMAND} -DFFMPEG=${FFMPEG_EXECUTABLE}
+        -DFFPROBE=${FFPROBE_EXECUTABLE} -DTEST=$<TARGET_FILE:media_test>
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/media.cmake")
+    set_tests_properties(media PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP: ")
+endif()
+
+# Exercise the native queue and converter without opening a hardware endpoint.
+find_package(Threads REQUIRED)
+add_executable(capture_test capture.cpp
+    ../src/audio/buffer.cpp ../src/audio/converter.cpp
+    ../src/capture/capture.cpp ../src/capture/queue.cpp)
+target_compile_features(capture_test PRIVATE cxx_std_17)
+target_compile_definitions(capture_test PRIVATE AVIOFLOW_STATIC)
+target_include_directories(capture_test PRIVATE ../include ../src)
+target_link_libraries(capture_test PRIVATE ffmpeg::ffmpeg Threads::Threads)
+set_target_properties(capture_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+add_test(NAME capture_test COMMAND capture_test)
+set_tests_properties(capture_test PROPERTIES TIMEOUT 10)

@@ -6,9 +6,8 @@
             "intelliSenseMode": "windows-msvc-x64",
             "includePath": [
                 "${default}",
-                "${workspaceFolder}/avioflow/include",
-                "${workspaceFolder}/avioflow/core/ffmpeg",
-                "${workspaceFolder}/avioflow/core/wasapi",
+                "${workspaceFolder}/include",
+                "${workspaceFolder}/src",
                 "${workspaceFolder}/build/_deps/ffmpeg_bin-src/include"
             ]
         }

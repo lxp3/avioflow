@@ -1,49 +1,37 @@
-import io
+import shutil
 import subprocess
-import sys
-import textwrap
+
+import numpy as np
+import pytest
+import avioflow as av
 
 
-def test_save_memory_targets_do_not_crash():
-    script = textwrap.dedent(
-        """
-        import io
-        import avioflow
-        import numpy as np
-
-        samples = np.zeros((1, 8000), dtype=np.float32)
-        options = avioflow.AudioWriteOptions("flac", sample_rate=8000)
-
-        byte_buffer = bytearray()
-        assert avioflow.save(byte_buffer, samples, options) is None
-        assert byte_buffer.startswith(b"fLaC")
-
-        stream = io.BytesIO()
-        assert avioflow.save(stream, samples, options) is None
-        assert stream.getvalue().startswith(b"fLaC")
-
-        metadata, decoded = avioflow.load(bytes(byte_buffer))
-        assert metadata.sample_rate == 8000
-        assert decoded.shape == samples.shape
-        """
-    )
-    completed = subprocess.run(
-        [sys.executable, "-c", script],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert completed.returncode == 0, completed.stderr
+def test_save(tmp_path):
+    src = np.arange(6400, dtype=np.int16).reshape(-1, 2)
+    path = tmp_path / "out.wav"
+    av.save_audio(path, src, 16000)
+    with pytest.raises(av.Error):
+        av.save_audio(path, src, 16000)
+    av.save_audio(path, av.Audio(src, 16000), overwrite=True)
+    av.transcode_audio(path, tmp_path / "out.flac")
+    decoder = av.AudioDecoder(tmp_path / "out.flac")
+    with av.AudioEncoder() as encoder:
+        for frame in decoder:
+            encoder.write(frame)
+    np.testing.assert_array_equal(av.load_audio(encoder.bytes()).samples, src)
 
 
-def test_save_bytearray_defaults_to_wav():
-    import avioflow
-    import numpy as np
-
-    samples = np.zeros((1, 8000), dtype=np.float32)
-    options = avioflow.AudioWriteOptions("wav", sample_rate=8000)
-    target = bytearray(b"old contents")
-
-    assert avioflow.save(target, samples, options) is None
-    assert target.startswith(b"RIFF")
-    assert target[8:12] == b"WAVE"
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="requires ffmpeg")
+def test_tracks(tmp_path):
+    if not {"ipod", "mp4", "matroska"}.issubset(av.capabilities("muxers")):
+        pytest.skip("FFmpeg SDK lacks video muxers")
+    video, audio, replace, append = [tmp_path / name for name in
+                                     ("v.mp4", "a.m4a", "r.mp4", "a.mkv")]
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=size=96x64",
+                    "-f", "lavfi", "-i", "anullsrc", "-t", "1", "-c:v", "mpeg4",
+                    "-c:a", "aac", str(video)], check=True)
+    av.extract_audio(video, audio)
+    av.replace_audio(video, audio, replace, codec="aac")
+    av.append_audio(video, audio, append)
+    for path, count in ((audio, 1), (replace, 2), (append, 3)):
+        assert len(av.probe(path)["streams"]) == count

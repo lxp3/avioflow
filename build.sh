@@ -1,23 +1,13 @@
-#!/bin/bash
-
-# avioflow Build Script
-# This script configures and builds the project using CMake on Ubuntu
-
-set -e
-
-# Configuration
-BUILD_SHARED_LIBS="ON"
-BUILD_DIR="build"
-
-# Run CMake Configuration
-echo "Configuring project ($BUILD_DIR)..."
-cmake -B "$BUILD_DIR" -S . \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DAVIOFLOW_ENABLE_WASAPI=ON \
-    -DAVIOFLOW_ENABLE_BINARY=ON \
-    -DAVIOFLOW_ENABLE_PYTHON=ON \
-    -DBUILD_SHARED_LIBS=${BUILD_SHARED_LIBS} \
-    -DAVIOFLOW_ENABLE_NODE_JS=OFF
-
-# Build the project
-cmake --build "$BUILD_DIR" --config Release
+#!/usr/bin/env bash
+set -eu
+cd "$(dirname "$0")"
+build_dir="${BUILD_DIR:-build}"
+args=()
+if [[ -n "${FFMPEG_ROOT:-}" ]]; then
+    args+=("-DFFMPEG_ROOT=$FFMPEG_ROOT")
+fi
+cmake -S . -B "$build_dir" -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_SHARED_LIBS=ON -DAVIOFLOW_BUILD_TOOLS=ON \
+    -DAVIOFLOW_BUILD_EXAMPLES=ON -DAVIOFLOW_BUILD_TESTS=ON "${args[@]}" "$@"
+cmake --build "$build_dir" --config Release --parallel
+ctest --test-dir "$build_dir" -C Release --output-on-failure

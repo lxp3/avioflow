@@ -1,6 +1,6 @@
-name: Release WASM
-
+name: Build WASM
 on:
+  workflow_dispatch:
   workflow_call:
     inputs:
       build-wasm:
@@ -9,69 +9,36 @@ on:
 
 permissions:
   contents: read
-  actions: write
 
 jobs:
   build-wasm:
-    if: inputs.build-wasm
-    runs-on: windows-latest
+    if: github.event_name == 'workflow_dispatch' || inputs.build-wasm
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Sync version metadata
-        shell: pwsh
-        run: python scripts/sync_version.py
-
-      - name: Build WASM
-        shell: pwsh
+      - uses: actions/checkout@v4
+        with:
+          repository: lxp3/ffmpeg-build
+          ref: aaaf999d583f291a02b522295a096f5afbc759b1
+          path: ffmpeg-build
+      - name: Build FFmpeg with video containers
+        working-directory: ffmpeg-build
         run: |
-          $ErrorActionPreference = "Stop"
-
-          # Install and activate Emscripten
-          if (-not (Test-Path emsdk)) {
-            git clone https://github.com/emscripten-core/emsdk.git emsdk
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          Push-Location emsdk
-          try {
-            .\emsdk.bat install latest
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            .\emsdk.bat activate latest
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            Pop-Location
-          }
-          . ./emsdk/emsdk_env.ps1
-
-          if (-not (Get-Command emcmake -ErrorAction SilentlyContinue)) {
-            Write-Error "emcmake not found after emsdk activation."
-            exit 1
-          }
-
-          if (Test-Path build-wasm) { Remove-Item -Recurse -Force build-wasm }
-
-          emcmake cmake -B build-wasm -S . `
-            -DAVIOFLOW_ENABLE_WASM=ON `
-            -DCMAKE_BUILD_TYPE=Release
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          $nproc = if ($env:NUMBER_OF_PROCESSORS) { $env:NUMBER_OF_PROCESSORS } else { 2 }
-          cmake --build build-wasm --config Release --parallel $nproc
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          Get-ChildItem "wasm/dist"
-
-      - name: Prepare WASM Artifact
-        shell: pwsh
+          printf '%s\n' --enable-bsf=aac_adtstoasc --enable-muxer={mov,mp4,ipod,matroska} --enable-parser={h264,hevc} >> ffmpeg_configure_flags.txt
+          curl -fLsS https://ffmpeg.org/releases/ffmpeg-7.1.tar.gz -o ffmpeg-7.1.tar.gz
+          echo '42a7dc0d1583885d1b8f6559fa7ce28f97acafea6803de6a8f73e3ba229348bd  ffmpeg-7.1.tar.gz' | sha256sum -c -
+          bash build-wasm.sh
+      - name: Build and test package
         run: |
-          Copy-Item "wasm/dist/avioflow.wasm" "avioflow.wasm"
-          Copy-Item "wasm/dist/avioflow.js" "avioflow.js"
-
-      - name: Upload WASM Artifacts
-        uses: actions/upload-artifact@v4
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          source ffmpeg-build/emsdk/emsdk_env.sh
+          emcmake cmake -B build-wasm -DFFMPEG_ROOT="$PWD/ffmpeg-build/outputs/ffmpeg-7.1-wasm" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-wasm --parallel 4
+          cd wasm
+          npm test
+          npm pack
+      - uses: actions/upload-artifact@v4
         with:
           name: wasm-engine
-          path: |
-            avioflow.wasm
-            avioflow.js
-            wasm/dist/
+          path: wasm/*.tgz

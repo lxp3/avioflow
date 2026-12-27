@@ -25,14 +25,12 @@ ROOT = Path(__file__).resolve().parent.parent
 VENDOR_DIR = ROOT / "rust" / "native"
 
 # Files and directories the CMake build needs, relative to the repository root.
-# avioflow/bin is deliberately excluded: those are examples and tests, and the
-# crate configures with -DAVIOFLOW_BUILD_TESTS=OFF -DAVIOFLOW_ENABLE_BINARY=OFF.
 VENDORED_PATHS = (
     "CMakeLists.txt",
     "version.txt",
     "cmake",
-    "avioflow/include",
-    "avioflow/core",
+    "include",
+    "src",
 )
 
 # Copied to rust/ rather than rust/native/, because Cargo only includes files at

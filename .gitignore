@@ -10,8 +10,7 @@ node_modules/
 prebuilds/
 emsdk/
 java/.gradle/
-# WASM build artifacts
-!wasm/dist/
+.pytest_cache/
 .claude
 
 # IDE and editor
@@ -28,7 +27,6 @@ __pycache__/
 # Exceptions - keep these
 !README.md
 !CMakeLists.txt
-public/downloads/miniaudio.h
 
 # Copied from the repository root by scripts/vendor_rust_sources.py
 /rust/LICENSE

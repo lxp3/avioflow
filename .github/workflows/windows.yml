@@ -6,9 +6,6 @@ on:
       build-cpp:
         required: true
         type: boolean
-      build-npm:
-        required: true
-        type: boolean
 
 permissions:
   contents: read
@@ -16,7 +13,7 @@ permissions:
 
 jobs:
   build-windows:
-    if: inputs.build-cpp || inputs.build-npm
+    if: inputs.build-cpp
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -29,8 +26,6 @@ jobs:
             package-kind: shared
             pkg-dir: avioflow-shared-win-x64
             cpp-artifact-name: windows-cpp-binaries-shared-x64
-            npm-package: win32-x64
-            npm-artifact-name: npm-win32-x64
             run-tests: true
           - arch: x64
             cmake-platform: x64
@@ -39,8 +34,6 @@ jobs:
             package-kind: static
             pkg-dir: avioflow-static-win-x64
             cpp-artifact-name: windows-cpp-binaries-static-x64
-            npm-package: win32-x64
-            npm-artifact-name: npm-win32-x64
             run-tests: false
           - arch: arm64
             cmake-platform: ARM64
@@ -49,8 +42,6 @@ jobs:
             package-kind: shared
             pkg-dir: avioflow-shared-win-arm64
             cpp-artifact-name: windows-cpp-binaries-shared-arm64
-            npm-package: win32-arm64
-            npm-artifact-name: npm-win32-arm64
             run-tests: false
           - arch: arm64
             cmake-platform: ARM64
@@ -59,8 +50,6 @@ jobs:
             package-kind: static
             pkg-dir: avioflow-static-win-arm64
             cpp-artifact-name: windows-cpp-binaries-static-arm64
-            npm-package: win32-arm64
-            npm-artifact-name: npm-win32-arm64
             run-tests: false
     steps:
       - uses: actions/checkout@v4
@@ -74,14 +63,6 @@ jobs:
         with:
           arch: ${{ matrix.msvc-arch }}
 
-      - name: Setup Node.js
-        if: inputs.build-npm && matrix.package-kind == 'shared'
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: 'npm'
-          cache-dependency-path: nodejs/package-lock.json
-
       # --- Build C++ Binaries (Only if build-cpp is true) ---
       - name: Build C++ ${{ matrix.package-kind }} Binaries
         if: inputs.build-cpp
@@ -91,10 +72,7 @@ jobs:
             -A ${{ matrix.cmake-platform }} `
             -DCMAKE_BUILD_TYPE=Release `
             -DBUILD_SHARED_LIBS=${{ matrix.shared-libs }} `
-            -DAVIOFLOW_ENABLE_WASAPI=ON `
-            -DAVIOFLOW_ENABLE_PYTHON=OFF `
-            -DAVIOFLOW_ENABLE_NODE_JS=OFF `
-            -DAVIOFLOW_ENABLE_BINARY=ON
+            -DAVIOFLOW_BUILD_TOOLS=ON -DAVIOFLOW_BUILD_EXAMPLES=ON
           cmake --build build_${{ matrix.package-kind }} --config Release -j 4
 
       - name: Package C++ Binaries
@@ -106,7 +84,7 @@ jobs:
           $PkgPath = (Resolve-Path $PkgDir).Path
           $AvioflowDir = Join-Path $PkgPath "lib/cmake/avioflow"
 
-          $SmokeDir = Join-Path $PkgDir ".smoke"
+          $SmokeDir = Join-Path $env:RUNNER_TEMP ".smoke"
           New-Item -ItemType Directory -Force -Path $SmokeDir | Out-Null
           Set-Content -Path (Join-Path $SmokeDir "CMakeLists.txt") -Value @(
             "cmake_minimum_required(VERSION 3.20)",
@@ -116,9 +94,9 @@ jobs:
             "target_link_libraries(avioflow_smoke PRIVATE avioflow::avioflow)"
           )
           Set-Content -Path (Join-Path $SmokeDir "main.cpp") -Value @(
-            '#include "avioflow-cxx-api.h"',
+            '#include "avioflow/avioflow.hpp"',
             "int main() {",
-            "    avioflow::AudioStreamOptions options{};",
+            "    avioflow::DecodeOptions options{};",
             "    (void)options;",
             "    return 0;",
             "}"
@@ -128,77 +106,15 @@ jobs:
           cmake --build (Join-Path $SmokeDir "build") --config Release -j 4
           if ("${{ matrix.run-tests }}" -eq "true") {
             $Env:Path = "$(Join-Path $PkgPath 'bin');$Env:Path"
+            ctest --test-dir build_${{ matrix.package-kind }} -C Release -R '^capture_test$' --output-on-failure --no-tests=error
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & (Join-Path $SmokeDir "build\Release\avioflow_smoke.exe")
           }
 
           Compress-Archive -Path "$PkgDir/*" -DestinationPath "$PkgDir.zip"
 
-      # --- Build Node.js Addon (Static, Node-API 8 for Node.js >= 16) ---
-      - name: Build Node.js Addon (Node-API 8)
-        if: inputs.build-npm && matrix.package-kind == 'shared'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-
-          if (-not (Test-Path nodejs/node_modules)) {
-            Push-Location nodejs
-            try { npm ci } finally { Pop-Location }
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-
-          # cmake-js reads configuration from package.json in the current directory
-          $cleanupPackageJson = $false
-          if (-not (Test-Path package.json)) {
-            New-Item -ItemType HardLink -Path package.json -Value nodejs/package.json | Out-Null
-            $cleanupPackageJson = $true
-          }
-
-          $env:Path = "$(Join-Path $PWD 'nodejs\node_modules\.bin');$env:Path"
-          try {
-            cmake-js compile --out build-nodejs `
-              --arch ${{ matrix.arch }} `
-              --CDAVIOFLOW_ENABLE_NODE_JS=ON `
-              --CDAVIOFLOW_ENABLE_PYTHON=OFF `
-              --CDAVIOFLOW_ENABLE_BINARY=OFF `
-              --CDAVIOFLOW_ENABLE_WASAPI=OFF
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            if ($cleanupPackageJson) { Remove-Item package.json }
-          }
-
-          # Copy to platform-specific package directory
-          $outputFile = "build-nodejs/bin/avioflow.node"
-          if (-not (Test-Path $outputFile)) { $outputFile = "build-nodejs/bin/Release/avioflow.node" }
-          Copy-Item $outputFile "nodejs/npm-packages/@lxp3/${{ matrix.npm-package }}/avioflow.node"
-
-          Write-Host "=== Platform Package Info ==="
-          Write-Host "Package: @lxp3/${{ matrix.npm-package }}"
-          Write-Host "Node-API version: 8"
-          Write-Host "Compatible with: Node.js 16+"
-          Get-ChildItem nodejs/npm-packages/@lxp3/${{ matrix.npm-package }}/
-
-      # Verify the built module works
-      - name: Verify Node.js Addon
-        if: inputs.build-npm && matrix.package-kind == 'shared' && matrix.run-tests
-        shell: pwsh
-        working-directory: nodejs
-        run: |
-          Write-Host "Verifying native module loads correctly..."
-          node -e "const m = require('./npm-packages/@lxp3/${{ matrix.npm-package }}/avioflow.node'); console.log('Exports:', Object.keys(m));"
-
-          $env:AVIOFLOW_BINDINGS_PATH = "$(Get-Location)/npm-packages/@lxp3/${{ matrix.npm-package }}/avioflow.node"
-          node tests/test-offline-load.js
-          Write-Host "Verification passed!"
-
-      # --- Upload Artifacts ---
       - uses: actions/upload-artifact@v4
         if: inputs.build-cpp
         with:
           name: ${{ matrix.cpp-artifact-name }}
           path: ${{ matrix.pkg-dir }}.zip
-
-      - uses: actions/upload-artifact@v4
-        if: inputs.build-npm && matrix.package-kind == 'shared'
-        with:
-          name: ${{ matrix.npm-artifact-name }}
-          path: nodejs/npm-packages/@lxp3/${{ matrix.npm-package }}/

@@ -28,103 +28,47 @@ jobs:
             docker-image: quay.io/pypa/manylinux_2_28_x86_64
             shared-libs: "ON"
             package-kind: shared
-            cxx11-abi: "1"
-            pkg-dir: avioflow-shared-linux-x64-abi1
-            artifact-name: linux-cpp-binaries-shared-x86_64-abi1
-          - arch: x86_64
-            runner: ubuntu-latest
-            docker-image: quay.io/pypa/manylinux_2_28_x86_64
-            shared-libs: "ON"
-            package-kind: shared
-            cxx11-abi: "0"
-            pkg-dir: avioflow-shared-linux-x64-abi0
-            artifact-name: linux-cpp-binaries-shared-x86_64-abi0
+            pkg-dir: avioflow-shared-linux-x64
+            artifact-name: linux-cpp-binaries-shared-x86_64
           - arch: x86_64
             runner: ubuntu-latest
             docker-image: quay.io/pypa/manylinux_2_28_x86_64
             shared-libs: "OFF"
             package-kind: static
-            cxx11-abi: "1"
-            pkg-dir: avioflow-static-linux-x64-abi1
-            artifact-name: linux-cpp-binaries-static-x86_64-abi1
-          - arch: x86_64
-            runner: ubuntu-latest
-            docker-image: quay.io/pypa/manylinux_2_28_x86_64
-            shared-libs: "OFF"
-            package-kind: static
-            cxx11-abi: "0"
-            pkg-dir: avioflow-static-linux-x64-abi0
-            artifact-name: linux-cpp-binaries-static-x86_64-abi0
+            pkg-dir: avioflow-static-linux-x64
+            artifact-name: linux-cpp-binaries-static-x86_64
           - arch: aarch64
             runner: ubuntu-24.04-arm
             docker-image: quay.io/pypa/manylinux_2_28_aarch64
             shared-libs: "ON"
             package-kind: shared
-            cxx11-abi: "1"
-            pkg-dir: avioflow-shared-linux-arm64-abi1
-            artifact-name: linux-cpp-binaries-shared-aarch64-abi1
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
-            docker-image: quay.io/pypa/manylinux_2_28_aarch64
-            shared-libs: "ON"
-            package-kind: shared
-            cxx11-abi: "0"
-            pkg-dir: avioflow-shared-linux-arm64-abi0
-            artifact-name: linux-cpp-binaries-shared-aarch64-abi0
+            pkg-dir: avioflow-shared-linux-arm64
+            artifact-name: linux-cpp-binaries-shared-aarch64
           - arch: aarch64
             runner: ubuntu-24.04-arm
             docker-image: quay.io/pypa/manylinux_2_28_aarch64
             shared-libs: "OFF"
             package-kind: static
-            cxx11-abi: "1"
-            pkg-dir: avioflow-static-linux-arm64-abi1
-            artifact-name: linux-cpp-binaries-static-aarch64-abi1
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
-            docker-image: quay.io/pypa/manylinux_2_28_aarch64
-            shared-libs: "OFF"
-            package-kind: static
-            cxx11-abi: "0"
-            pkg-dir: avioflow-static-linux-arm64-abi0
-            artifact-name: linux-cpp-binaries-static-aarch64-abi0
+            pkg-dir: avioflow-static-linux-arm64
+            artifact-name: linux-cpp-binaries-static-aarch64
     steps:
       - uses: actions/checkout@v4
 
       - name: Sync version metadata
         run: python3 scripts/sync_version.py
 
-      - name: Build C++ ${{ matrix.package-kind }} binaries in manylinux_2_28 (${{ matrix.arch }}, ABI ${{ matrix.cxx11-abi }})
+      - name: Build C++ ${{ matrix.package-kind }} binaries in manylinux_2_28 (${{ matrix.arch }})
         run: |
           docker run --rm -v $(pwd):/io -w /io ${{ matrix.docker-image }} bash -c "
-            printf '%s\n' \
-              '#include <string>' \
-              '#ifndef _GLIBCXX_USE_CXX11_ABI' \
-              '#error _GLIBCXX_USE_CXX11_ABI is not defined' \
-              '#endif' \
-              'std::string make_value() { return \"avioflow\"; }' \
-              'int main() {' \
-              '    static_assert(_GLIBCXX_USE_CXX11_ABI == EXPECTED_ABI, \"Unexpected libstdc++ ABI\");' \
-              '    std::string value = make_value();' \
-              '    return value.empty();' \
-              '}' \
-              > /tmp/avioflow_abi_check.cpp && \
-            \${CXX:-c++} -DEXPECTED_ABI=${{ matrix.cxx11-abi }} -D_GLIBCXX_USE_CXX11_ABI=${{ matrix.cxx11-abi }} /tmp/avioflow_abi_check.cpp -o /tmp/avioflow_abi_check && \
-            if [ \"${{ matrix.cxx11-abi }}\" = \"1\" ]; then \
-              nm -C /tmp/avioflow_abi_check | grep 'std::__cxx11::basic_string'; \
-            else \
-              ! nm -C /tmp/avioflow_abi_check | grep 'std::__cxx11::basic_string'; \
-            fi && \
-            /tmp/avioflow_abi_check && \
-            cmake -B build_${{ matrix.package-kind }}_abi${{ matrix.cxx11-abi }} -DCMAKE_BUILD_TYPE=Release -DAVIOFLOW_GLIBCXX_USE_CXX11_ABI=${{ matrix.cxx11-abi }} -DBUILD_SHARED_LIBS=${{ matrix.shared-libs }} -DBUILD_TESTING=ON -DAVIOFLOW_ENABLE_WASAPI=OFF -DAVIOFLOW_ENABLE_PYTHON=OFF -DAVIOFLOW_ENABLE_NODE_JS=OFF -DAVIOFLOW_ENABLE_BINARY=ON && \
-            cmake --build build_${{ matrix.package-kind }}_abi${{ matrix.cxx11-abi }} --config Release -j \$(nproc) && \
-            ctest --test-dir build_${{ matrix.package-kind }}_abi${{ matrix.cxx11-abi }} --output-on-failure && \
-            LIB=\$(find build_${{ matrix.package-kind }}_abi${{ matrix.cxx11-abi }} -type f \( -name 'libavioflow.so*' -o -name 'libavioflow.a' \) | head -n1) && \
+            cmake -B build_${{ matrix.package-kind }} -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=${{ matrix.shared-libs }} -DBUILD_TESTING=ON -DAVIOFLOW_BUILD_TOOLS=ON && \
+            cmake --build build_${{ matrix.package-kind }} --config Release -j \$(nproc) && \
+            ctest --test-dir build_${{ matrix.package-kind }} --output-on-failure && \
+            LIB=\$(find build_${{ matrix.package-kind }} -type f \( -name 'libavioflow.so*' -o -name 'libavioflow.a' \) | head -n1) && \
             test -n \"\$LIB\" && \
-            if [ \"${{ matrix.package-kind }}\" = static ]; then if [ \"${{ matrix.cxx11-abi }}\" = 1 ]; then nm -C \"\$LIB\" | grep -q 'std::__cxx11'; else ! nm -C \"\$LIB\" | grep 'std::__cxx11'; fi; fi && \
             if [ \"${{ matrix.package-kind }}\" = shared ]; then scripts/check_glibc_version.sh \"\$LIB\"; fi && \
             PKG_DIR=\"${{ matrix.pkg-dir }}\" && \
-            cmake --install build_${{ matrix.package-kind }}_abi${{ matrix.cxx11-abi }} --prefix \$PKG_DIR && \
-            SMOKE_DIR=\"/tmp/avioflow-smoke-${{ matrix.package-kind }}-abi${{ matrix.cxx11-abi }}\" && \
+            cmake --install build_${{ matrix.package-kind }} --prefix \$PKG_DIR && \
+            SMOKE_DIR=\"/tmp/avioflow-smoke-${{ matrix.package-kind }}\" && \
             rm -rf \"\$SMOKE_DIR\" && \
             mkdir -p \"\$SMOKE_DIR\" && \
             printf '%s\n' \
@@ -135,11 +79,9 @@ jobs:
               'target_link_libraries(avioflow_smoke PRIVATE avioflow::avioflow)' \
               > \"\$SMOKE_DIR/CMakeLists.txt\" && \
             printf '%s\n' \
-              '#include \"avioflow-cxx-api.h\"' \
+              '#include \"avioflow/avioflow.hpp\"' \
               'int main() {' \
-              '    avioflow::AudioDecoder decoder;' \
-              '    decoder.load_file(\"/io/public/wavs/TownTheme.mp3\");' \
-              '    return decoder.get_samples().empty();' \
+              '    return avioflow::load_audio(\"/io/public/wavs/zh.wav\").frames() == 0;' \
               '}' \
               > \"\$SMOKE_DIR/main.cpp\" && \
             cmake -S \"\$SMOKE_DIR\" -B \"\$SMOKE_DIR/build\" -Davioflow_DIR=\"\$(pwd)/\$PKG_DIR/lib/cmake/avioflow\" && \
@@ -198,11 +140,9 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
             -DBUILD_SHARED_LIBS=${{ matrix.shared-libs }} \
-            -DAVIOFLOW_ENABLE_WASAPI=OFF \
-            -DAVIOFLOW_ENABLE_PYTHON=OFF \
-            -DAVIOFLOW_ENABLE_NODE_JS=OFF \
-            -DAVIOFLOW_ENABLE_BINARY=ON
+            -DAVIOFLOW_BUILD_TOOLS=ON -DAVIOFLOW_BUILD_EXAMPLES=ON
           cmake --build build_macos_${{ matrix.package-kind }} --config Release -j "$(sysctl -n hw.logicalcpu)"
+          ctest --test-dir build_macos_${{ matrix.package-kind }} -R '^capture_test$' --output-on-failure --no-tests=error
           cmake --install build_macos_${{ matrix.package-kind }} --prefix "${{ matrix.pkg-dir }}" --config Release
           if [ "${{ matrix.package-kind }}" = "shared" ]; then
             for dylib in "${{ matrix.pkg-dir }}"/lib/*.dylib; do

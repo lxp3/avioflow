@@ -1,7 +1,7 @@
 {
   "name": "avioflow-wasm",
   "version": "0.8.1",
-  "description": "High-performance audio decoding library (WebAssembly build)",
+  "description": "Audio processing and video soundtrack editing with WebAssembly",
   "author": "lxp3",
   "license": "MIT",
   "type": "module",
@@ -42,10 +42,10 @@
     "flac"
   ],
   "engines": {
-    "node": ">=16"
+    "node": ">=18"
   },
   "scripts": {
-    "build": "emcmake cmake -B ../build-wasm -S .. -DAVIOFLOW_ENABLE_WASM=ON -DCMAKE_BUILD_TYPE=Release && cmake --build ../build-wasm --config Release",
-    "test": "node --experimental-wasm-modules tests/test-node.mjs"
+    "build": "emcmake cmake -B ../build-wasm -S .. -DAVIOFLOW_ENABLE_WASM=ON -DCMAKE_BUILD_TYPE=Release && cmake --build ../build-wasm --config Release --parallel",
+    "test": "node --test tests/test-node.mjs tests/test-video.mjs tests/test-worklet.mjs"
   }
 }

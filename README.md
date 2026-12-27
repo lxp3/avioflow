@@ -1,334 +1,168 @@
-# AvioFlow
+# Avioflow
 
-AvioFlow is a high-performance and easy-to-use streaming audio decoding library. 
+Avioflow 是基于 FFmpeg 7.1 的 C/C++ 音视频处理库，支持音频编解码、重采样、格式转换和视频音轨操作。
 
-The avioflow project is build on top of the FFMPEG library.
+- C++17 使用 [avioflow/avioflow.hpp](include/avioflow/avioflow.hpp)
+- C 使用 [avioflow/c_api.h](include/avioflow/c_api.h)
+- [Python 与 NumPy](python/README.md)
+- [WebAssembly、浏览器与 Node.js](wasm/README.md)
 
-## Features
+## 读取、转换和保存音频
 
-- **Audio format**: mp3, opus, flac, ogg, wav, m4a, aac. Anything FFmpeg supports — see the [Supported Formats Reference](doc/supported_formats.md) for the full decoder/encoder list.
-- **Flexible Input**: Files, URLs, memory buffers, and real-time streams
-- **Hardware Capture**: WASAPI loopback (system audio) and DirectShow (microphones)
-- **Resampling**: Built-in sample rate conversion
-- **Zero-copy API**: Direct buffer access via `FrameData` for maximum performance
-- **Cross-platform**: Windows, Linux, macOS
+```cpp
+#include <avioflow/avioflow.hpp>
+using namespace avioflow;
 
-## Speed
+auto native = load_audio("input.wav");
+auto pcm = load_audio<int16_t>("input.wav", 16000, 1);
+auto clip = load_audio("input.wav", {}, 1.25, 2.5);
 
-Decode time (best of 10 runs) for `public/wavs/TownTheme.mp3` (MP3, 44.1kHz
-stereo, ~97.5s) on a single machine, decoding the full file into memory both
-without resampling and with resampling to 16kHz. Numbers are for illustration
-on this environment, not a formal cross-platform benchmark.
+auto stereo = convert_audio(pcm, AudioFormat::planar<float>(48000, 2));
+const float* right = stereo.data<float>(1);
 
-| Library        | No resample (ms) | Resample to 16kHz (ms) |
-| -------------- | ----------------- | ----------------------- |
-| **avioflow**       | **141.2**              | **132.6**                    |
-| librosa        | 98.7               | 176.7                    |
-| soundfile      | 100.6              | N/A (no built-in resampling) |
-| torchcodec     | 130.8              | 148.9                    |
-| sox (CLI)      | 206.0              | 403.7                    |
-| ffmpeg (CLI)   | 167.7              | 198.9                    |
-
-## Supported language
-
-AvioFlow is packaged for several runtime and application environments. The
-native core is shared across bindings, so behavior stays consistent whether you
-embed it in a C++ service, call it from Python or JavaScript, ship it in a JVM
-application, or run it in WebAssembly.
-
-| Language / Runtime | Integration | Install / Consume | Compatibility |
-| ------------------ | ----------- | ----------------- | ------------- |
-| C++                | Native CMake package | `find_package(avioflow CONFIG REQUIRED)` — [reference](#c-api) | Shared/static packages for Linux, macOS, and Windows; Linux packages include both libstdc++ ABI 0 and ABI 1 variants |
-| C / other FFI      | C ABI exported by the core | `#include <avioflow-c-api.h>` — [header](avioflow/include/avioflow-c-api.h) | Flat `extern "C"` surface with opaque handles; usable from any language with C FFI |
-| Python             | pybind11 binding | `pip install avioflow` — [reference](python/README.md) | Wheels for mainstream desktop/server platforms |
-| JavaScript / Node.js | Node-API native addon | `npm install avioflow` — [reference](nodejs/README.md) | Platform-specific native packages selected by npm |
-| Java               | JNI binding | Gradle / Maven — [reference](java/README.md) | Runtime classifiers for Linux, macOS, and Windows |
-| Rust               | C ABI binding | `cargo add avioflow` — [reference](rust/README.md) | Builds the native core from source; FFmpeg linked statically |
-| Go                 | cgo over the C ABI | `go get github.com/lxp3/avioflow/go` — [reference](go/README.md) | Requires the C library installed first; found via pkg-config |
-| WebAssembly        | WASM build | npm package / web bundle — [reference](wasm/README.md) | Browser and WASM-capable runtime support |
-
-## Decoder API Flow
-
-AvioFlow uses the same pull-style output functions for offline and streaming
-decoding. The difference is only how input bytes enter the decoder.
-
-### Offline Input
-
-```text
-+-----------------------+
-| AudioDecoder(options) |
-+-----------+-----------+
-            |
-            v
-+-----------------------------+
-| load_file(path)             |
-| load_buffer(bytes, size)    |
-+-----------+-----------------+
-            |
-            v
-+-----------------------------+
-| get_frame()                          |  one decoded frame, zero-copy
-| get_samples(start, stop)             |  samples in [start, stop), defaults to all
-+-----------+-----------------+
-            |
-            v
-+-----------------------------+
-| is_finished()               |
-+-----------------------------+
+save_audio("output.flac", pcm);
+transcode_audio("input.mp3", "output.wav");
 ```
 
-`get_samples(start_seconds, stop_seconds)` supports offline seek/time-range
-decoding: pass a half-open range in seconds to decode only that window, or
-call it with no arguments to decode the whole file. It may be called multiple
-times on the same decoder to fetch different ranges; each call seeks
-independently.
+| 调用 | 返回值 |
+|---|---|
+| `load_audio(path)` | 保留解码器原生采样类型、布局、采样率和声道数的音频 |
+| `load_audio<T>(path, rate, channels)` | 交错存储的 T 类型音频，省略采样率或声道数时沿用源值 |
+| `load_audio(path, AudioFormat::planar<T>())` | 每个声道单独存储的 T 类型音频 |
+| `load_audio(path, options, start, stop)` | 以秒为单位的区间 `[start, stop)`，省略 `stop` 时读取到文件末尾 |
 
-### Streaming Input
+`T` 支持 `uint8_t`、`int16_t`、`int32_t`、`int64_t`、`float` 和 `double`。内存采用本机字节序。24 位 PCM 解码为 `int32_t`。
 
-```text
-+--------------------------------------+
-| AudioDecoder(input_format, rate, ch) |
-+-----------+--------------------------+
-            |
-            v
-+-----------------------------+
-| feed(chunk)                 |  first feed starts stream mode
-+-----------+-----------------+
-            |
-            v
-+-----------------------------+
-| get_frame()                 |  returns empty if data is incomplete
-| get_samples()               |  drains currently available samples (start/stop range not supported here)
-+-----------+-----------------+
-            | repeat feed/get_* while streaming
-            v
-+-----------------------------+
-| flush()                     |  no more input; drain decoder delay
-+-----------+-----------------+
-            |
-            v
-+-----------------------------+
-| get_samples() / get_frame() |  drain until is_finished()
-+-----------------------------+
+### 访问 PCM 数据
+
+`AudioBuffer` 持有采样数据。`frames()` 返回每声道采样点数，`channels()` 返回声道数，`sample_rate()` 返回采样率（Hz）。
+
+`data<T>()` 直接返回指针，T 必须匹配缓冲区的采样类型。交错布局用 `data<T>()[i * channels + ch]` 访问第 i 帧的第 ch 个声道，分平面布局用 `data<T>(ch)[i]`。缓冲区释放后指针失效。
+
+`interleaved_view(ptr, total_samples, rate, channels)` 借用调用方的连续 PCM 内存。`total_samples` 是所有声道的元素总数。
+
+## 视频音轨
+
+```cpp
+auto info = probe("input.mp4");
+const auto& first = info.stream(0);
+
+extract_audio("input.mp4", "original.m4a");
+replace_audio("input.mp4", "voice.m4a", "replaced.mp4");
+append_audio("input.mp4", "voice.m4a", "bilingual.mkv");
+
+TrackOptions options;
+options.codec = "aac";
+options.bit_rate = 192000;
+replace_audio("input.mp4", "speech.wav", "dubbed.mp4", options);
 ```
 
-`flush()` does not discard data. It marks stream input complete so remaining
-buffered bytes and codec-delayed frames can be drained.
+- `probe()` 返回容器信息。`info.size()` 是流数量，`info.stream(i)` 返回第 i 条流的引用。
+- `extract_audio()` 默认提取 FFmpeg 选出的最佳音轨。`options.stream_index` 指定音频来源文件中的绝对流索引。
+- `replace_audio()` 移除全部原音轨后写入新音轨。`append_audio()` 保留原音轨并追加一条音轨。
+- 视频按包复制。音频默认按包复制，设置 `options.codec` 后转码。
+- 外部音轨对齐主视频起点。视频时长已知时，超出部分会被截断，按包复制的精度为一个音频包。音频较短时不补静音。
 
+文件输出默认保留已有文件。设置 `options.overwrite = true` 可覆盖。
 
-## Build from Source
+## 流式处理
 
-### Prerequisites
-- CMake 3.20+
-- Visual Studio 2022+ (Windows) or GCC 11+ (Linux)
+```cpp
+AudioDecoder decoder("input.mp3", AudioFormat::interleaved<int16_t>(16000, 1));
+AudioEncoder encoder("output.wav");
 
-### C++ Build
-
-```bash
-cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
-cmake --build build --config Release
+while (auto frame = decoder.read()) {
+    encoder.write(frame);
+}
+encoder.finish();
 ```
 
-FFmpeg is fetched and configured automatically during the CMake configure step.
+`read()` 每次返回一帧音频，结束时返回空缓冲对象。输出格式与解码格式一致时，缓冲对象直接持有解码帧。`encoder.finish()` 写出剩余音频包和容器尾部。同一实例上的调用串行执行。
 
-Run the tests:
+独立转换使用 `AudioConverter::process()` 逐块送入 PCM。输入结束后循环调用 `finish()`，直到返回空缓冲对象。
 
-```bash
+### 分块输入
+
+1. 用 `AudioDecoder::stream(options)` 创建解码器。`input_format` 指定输入格式，裸 PCM 还需设置 `input_sample_rate` 和 `input_channels`。
+2. 调用 `feed(data, size)` 后循环调用 `try_read()`。`Frame` 表示可读取 `result.buffer`，`NeedInput` 表示需要下一块数据。
+3. 输入结束后调用 `finish_input()`，继续读取至 `End`。
+
+容器输入累计 32 KiB 或收到结束标记后开始探测。裸 PCM 按完整采样帧读取。
+
+### 内存和设备
+
+| 调用 | 行为 |
+|---|---|
+| `AudioDecoder::memory(data, size)` | 复制输入字节 |
+| `AudioDecoder::memory(data, size, options, true)` | 借用输入字节，调用方保持数据有效且不变，直到解码器销毁 |
+| `AudioEncoder::memory()` | 默认编码为 WAV，调用 `finish()` 后用 `bytes()` 取得文件内容 |
+| `devices("dshow")` | 枚举 DirectShow 输入设备 |
+| `AudioDecoder::device("dshow", "audio=设备名")` | 打开指定设备 |
+
+## 系统声音与麦克风
+
+Windows 通过 WASAPI Loopback 采集播放设备的混音。macOS 13 及以上通过 ScreenCaptureKit 采集系统声音，需要在系统设置中允许屏幕与系统音频录制。采集期间声音继续从原设备播放。Linux 上 `avf_capture_open()` 返回 `AVF_ERROR_UNSUPPORTED`。
+
+在工作线程中打开采集并读取音频。下例中的 `asr` 由应用提供。
+
+```cpp
+auto capture = AudioCapture::system();
+while (auto frame = capture.read()) {
+    auto info = capture.info();
+    asr.accept(frame.data<float>(), frame.frames(), info.timestamp_us);
+}
+```
+
+默认输出 16 kHz 单声道 `float`，每块 20 ms（320 个采样点）。`timestamp_us` 是最近一块首个采样点在采集时间线上的位置，单位为微秒。异步识别时可将 `frame` 移入识别队列，保持数据有效。
+
+- `AudioCapture::microphone()` 采集默认麦克风。macOS 应用在 Info.plist 中填写 `NSMicrophoneUsageDescription`。
+- `AudioCapture::devices()` 返回设备列表，`AudioCapture::device(id)` 打开指定设备。macOS 提供一个系统混音源和各个麦克风。
+- `AudioCapture::system(AudioFormat::interleaved<int16_t>(16000, 1))` 输出单声道 S16。用 `CaptureOptions` 的 `output`、`frame_ms` 和 `buffer_ms` 设置格式、分块时长和缓冲时长。
+- 缓冲区默认保留 500 ms 音频。溢出时丢弃最早的数据，`info.dropped_frames` 按源采样率 `info.source_rate` 统计累计丢帧数。
+- 一个线程调用阻塞式 `read()`，另一线程可用 `stop()` 唤醒它。停止后读取返回空缓冲对象。等读取线程退出后再销毁采集对象。设备断开或 Windows 默认端点变更导致读取报错时，重新打开采集。
+
+[录音示例](examples/capture-audio.cpp) 的用法如下。
+
+```sh
+capture-audio list
+capture-audio system desktop.wav 10
+capture-audio microphone speech.wav 10
+```
+
+## C 接口
+
+`avf_capture_open(NULL, &capture)` 使用默认系统声音配置。自定义选项用 `AVF_CAPTURE_OPTIONS_INIT` 初始化。`avf_capture_read()` 成功时用 `avf_audio_free()` 释放每块音频。`avf_capture_stop()` 使阻塞读取返回 `AVF_EOF`，读取结束后用 `avf_capture_free()` 释放采集对象。
+
+使用 `AVF_DECODE_OPTIONS_INIT`、`AVF_ENCODE_OPTIONS_INIT` 和 `AVF_TRACK_OPTIONS_INIT` 初始化选项。`AVF_LAYOUT_AUTO` 沿用源布局，`AVF_LAYOUT_PLANAR` 的值为 0。
+
+`avf_decoder_read()` 成功时返回 `AVF_OK`，输出的缓冲区由调用方用 `avf_audio_free()` 释放。`AVF_NEED_INPUT` 表示需要更多数据，`AVF_EOF` 表示读取结束。负值表示失败，`avf_last_error()` 返回当前线程的错误信息。
+
+[C 读写示例](tests/c_api.c) · [C++ 流式转码示例](examples/stream-audio.cpp)
+
+## 构建和集成
+
+```sh
+cmake -S . -B build -DBUILD_SHARED_LIBS=ON \
+  -DAVIOFLOW_BUILD_TOOLS=ON -DAVIOFLOW_BUILD_EXAMPLES=ON \
+  -DAVIOFLOW_BUILD_BENCHMARKS=ON
+cmake --build build --parallel
 ctest --test-dir build --output-on-failure
+cmake --install build --prefix "$PWD/build/sdk"
 ```
 
----
+`-DFFMPEG_ROOT=/path/to/sdk` 指定包含 `lib/cmake/FFmpeg/FFmpegConfig.cmake` 的 SDK。未指定时，Linux 本机构建先在 `../ffmpeg-build/outputs` 中查找匹配架构和链接方式的 SDK，找不到时下载固定版本并校验 SHA256。视频输出所需的封装器见 [FFmpeg 配置](docs/formats.md)。
 
-## Installation
-
-Language packages install through their own package managers; see
-[Supported language](#supported-language) for the command and reference for each.
-The C++ package is below.
-
-### C++ (CMake)
-
-Download the C++ package for your platform and linkage, then point CMake at the
-extracted package root with `CMAKE_PREFIX_PATH`.
+下游项目可使用 `pkg-config --cflags --libs avioflow` 或 CMake。
 
 ```cmake
 find_package(avioflow CONFIG REQUIRED)
-target_link_libraries(your_target PRIVATE avioflow::avioflow)
+target_link_libraries(my_app PRIVATE avioflow::avioflow)
 ```
 
-Release packages are split by linkage and platform:
+动态库只导出 C 符号。C++ 封装由调用方编译，同一份库支持 libstdc++ 的 ABI 0 和 ABI 1。
 
-Linux binaries target glibc 2.28 or newer. Select ABI 0 for the legacy
-libstdc++ string ABI or ABI 1 for the C++11 string ABI; the eight Linux C++
-archives use the filenames `avioflow-{shared|static}-linux-{x64|arm64}-abi{0|1}.tar.gz`.
+## 工具和基准
 
-- `avioflow-shared-linux-x64-abi1`, `avioflow-shared-linux-x64-abi0`
-- `avioflow-static-linux-x64-abi1`, `avioflow-static-linux-x64-abi0`
-- `avioflow-shared-linux-arm64-abi1`, `avioflow-shared-linux-arm64-abi0`
-- `avioflow-static-linux-arm64-abi1`, `avioflow-static-linux-arm64-abi0`
-- `avioflow-shared-macos-x64`, `avioflow-static-macos-x64`
-- `avioflow-shared-macos-arm64`, `avioflow-static-macos-arm64`
-- `avioflow-shared-win-x64`, `avioflow-static-win-x64`
-- `avioflow-shared-win-arm64`, `avioflow-static-win-arm64`
+[命令行工具](tools/avioflow-cli.cpp) 支持 `probe`、`extract`、`replace` 和 `append`。
 
-Shared packages include the FFmpeg dynamic libraries needed at runtime. Static
-packages include FFmpeg static libraries, transitive static dependency metadata,
-and the bundled FFmpeg CMake package, so consumers do not need to configure
-FFmpeg separately.
-
----
-
-## C++ API
-
-### Core Classes
-
-#### `AudioDecoder`
-
-Main class for audio decoding.
-
-```cpp
-#include "avioflow-cxx-api.h"
-using namespace avioflow;
-
-// Constructor options
-AudioStreamOptions options;
-options.output_sample_rate = 16000;    // Target sample rate
-options.input_format = "s16le";        // For streaming: source format
-options.input_sample_rate = 48000;     // For streaming: source rate
-options.input_channels = 2;            // For streaming: source channels
-
-AudioDecoder decoder(options);
-```
-
-#### Methods
-
-| Method             | Description                                                      |
-| ------------------ | ---------------------------------------------------------------- |
-| `load_file(source)` | Load file path, URL, or device and return metadata              |
-| `load_buffer(data, size)` | Load complete audio bytes from memory                    |
-| `feed(data, size)` | Feed stream bytes; first feed starts stream mode                 |
-| `flush()`          | Mark stream input complete and allow draining                    |
-| `get_frame()`      | Decode next frame, returns `FrameData`                           |
-| `get_samples(start_seconds=0.0, stop_seconds=nullopt)` | Decode samples in `[start_seconds, stop_seconds)` (offline mode); with no args, drains all currently available samples |
-| `get_metadata()`   | Get audio metadata                                               |
-| `is_finished()`    | Check if EOF reached                                             |
-
-#### `FrameData`
-
-Zero-copy frame data structure returned by `get_frame()`.
-
-```cpp
-struct FrameData {
-    float** data;        // Planar channel pointers: data[channel][sample]
-    int num_channels;    // Number of channels
-    int num_samples;     // Samples per channel
-
-    operator bool();     // True if valid data
-};
-```
-
-> ⚠️ **Warning**: `FrameData.data` points to internal buffer, valid only until next `get_frame()` or `get_samples()` call.
-
-### Examples
-
-#### File Decoding (Offline)
-```cpp
-AudioDecoder decoder({.output_sample_rate = 16000});
-decoder.load_file("audio.mp3");
-
-auto samples = decoder.get_samples();  // vector<vector<float>>
-std::cout << "Channels: " << samples.size() << std::endl;
-std::cout << "Samples: " << samples[0].size() << std::endl;
-```
-
-#### Frame-by-Frame Decoding
-```cpp
-AudioDecoder decoder;
-decoder.load_file("audio.mp3");
-
-while (auto frame = decoder.get_frame()) {
-    // frame.data[channel][sample]
-    for (int c = 0; c < frame.num_channels; c++) {
-        process(frame.data[c], frame.num_samples);
-    }
-}
-```
-
-#### Raw PCM Memory Decode
-```cpp
-// Raw PCM bytes have no container/header, so provide the input format details.
-// Use FFmpeg demuxer format names such as "s16le", not codec names like
-// "pcm_s16le".
-AudioStreamOptions opts;
-opts.input_format = "s16le";       // Signed 16-bit little-endian PCM
-opts.input_sample_rate = 8000;     // 8 kHz
-opts.input_channels = 1;           // Mono
-
-AudioDecoder decoder(opts);
-decoder.load_buffer(pcm_bytes, pcm_size); // Full PCM buffer in memory
-
-while (auto frame = decoder.get_frame()) {
-    // Output samples are float planar: frame.data[channel][sample]
-    process(frame.data[0], frame.num_samples);
-}
-```
-
-#### Time-Range Decoding (Offline Seek)
-```cpp
-AudioDecoder decoder;
-decoder.load_file("audio.mp3");
-
-// Decode only seconds 10.3 to 20.3
-auto samples = decoder.get_samples(10.3, 20.3);
-
-// Can be called again with a different range on the same decoder
-auto next_range = decoder.get_samples(30.0, 40.0);
-```
-
-#### Streaming Decode (Push-based)
-```cpp
-AudioStreamOptions opts;
-opts.input_format = "s16le";
-opts.input_sample_rate = 48000;
-opts.input_channels = 2;
-
-AudioDecoder decoder(opts);
-decoder.feed(raw_bytes, size);  // First feed starts stream mode
-
-auto samples = decoder.get_samples(); // Decode all buffered data
-// Or frame-by-frame:
-while (auto frame = decoder.get_frame()) {
-    // Process decoded audio...
-}
-decoder.flush();
-```
-
-### Resampling
-
-Two entry points: `resample()` for a buffer held in full, and `AudioResampler`
-for audio arriving in chunks. Both take planar float `samples[channel][sample]`.
-To resample while decoding, set `output_sample_rate` on `AudioStreamOptions`
-instead.
-
-```cpp
-// One-shot; flushes internally so no samples are lost
-auto out = resample(samples, 44100, 16000);
-auto mono = resample(samples, 44100, 16000, 1);   // also downmix
-
-// Chunked: filter state carries across calls, so chunk boundaries are seamless
-AudioResampler resampler({.input_sample_rate = 44100,
-                          .output_sample_rate = 16000});
-for (const auto &chunk : chunks) {
-    consume(resampler.process(chunk));
-}
-consume(resampler.flush());   // required, else the tail is lost
-```
-
-`flush()` is not optional: the resampler holds back the last few milliseconds to
-keep filter continuity. Calling `resample()` per chunk instead would reset that
-state and introduce a discontinuity at every boundary.
-
----
-
-## License
-
-MIT License
+[性能基准](benchmarks/audio-benchmark.cpp) 使用 `audio-benchmark INPUT [EXTRACT_OUTPUT]` 测量首帧延迟、实时倍速、吞吐量和进程峰值内存。`avf_audio_stats()` 统计当前线程创建的音频缓冲对象数、拼接 PCM 时复制的字节数和 SWR 调用次数。

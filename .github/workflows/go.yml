@@ -5,13 +5,6 @@ on:
   # once the tag dispatcher decides this language is in scope. Triggering on tags
   # here as well would run the whole job twice for every release.
   workflow_call:
-  pull_request:
-    paths:
-      - 'go/**'
-      - 'avioflow/**'
-      - 'cmake/**'
-      - 'CMakeLists.txt'
-      - '.github/workflows/go.yml'
 
 permissions:
   contents: read

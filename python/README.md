@@ -1,265 +1,66 @@
-# avioflow (Python)
+# Avioflow Python
 
-Python bindings for [AvioFlow](https://github.com/lxp3/avioflow), a
-high-performance audio library built on FFmpeg.
+## 安装
 
-The package wraps the same C++ core as the Node.js, Java, Rust and WebAssembly
-bindings, through a pybind11 extension. FFmpeg ships inside the wheel, so there
-is nothing to install or locate at runtime.
+在项目根目录执行 `python -m pip install ./python`。用 `CMAKE_ARGS="-DFFMPEG_ROOT=/path/to/sdk"` 指定 FFmpeg SDK。Linux wheel 默认使用动态库，Windows 和 macOS 默认使用静态库。
 
-## Install
-
-```bash
-pip install avioflow
-```
-
-Wheels are published for CPython 3.8 through 3.14 on Linux (x86_64, aarch64),
-macOS (x86_64, arm64) and Windows (x64, arm64).
-
-## Conventions
-
-- **Samples are NumPy arrays** shaped `(channels, samples)`, dtype `float32`.
-  Channel 0 is the first channel: `samples[0]` is a 1-D array of one channel.
-- **Failures raise exceptions.** A source that cannot be opened or decoded
-  raises `RuntimeError`; a rejected argument raises `ValueError`.
-- **Unset options preserve the source format.** Passing `None` or `-1` for a
-  rate or channel count keeps whatever the input has.
-
-## Quick start
+## 读写音频
 
 ```python
-import avioflow
-
-# Metadata only, no decoding
-meta = avioflow.info("audio.mp3")
-print(f"{meta.duration:.1f}s, {meta.sample_rate} Hz, {meta.num_channels} ch")
-
-# Metadata plus all samples, in one call
-meta, samples = avioflow.load("audio.mp3", output_sample_rate=16000)
-print(samples.shape)  # (channels, samples)
-```
-
-## Module functions
-
-| Function | Returns | Description |
-| -------- | ------- | ----------- |
-| `info(source)` | `Metadata` | Read metadata without decoding. |
-| `load(source, output_sample_rate=None, output_num_channels=None)` | `(Metadata, ndarray)` | Open and decode everything in one call. |
-| `save(path, samples, options=None)` | `None` | Write samples to a file. |
-| `resample(samples, input_sample_rate, output_sample_rate, output_num_channels=None)` | `ndarray` | Resample a complete buffer. |
-| `set_log_level(level)` | `None` | FFmpeg verbosity. |
-| `get_supported_decoders()` | `list[str]` | Available decoders, e.g. `"mp3"`. |
-| `get_supported_encoders()` | `list[str]` | Available encoders, e.g. `"pcm_s16le"`. |
-| `get_supported_input_formats()` | `list[str]` | Available demuxers. |
-| `get_supported_output_formats()` | `list[str]` | Available muxers. |
-| `DeviceManager.list_audio_devices()` | `list[DeviceInfo]` | Enumerate audio devices. |
-
-`source` accepts a path, a `pathlib.Path`, a URL, a device identifier, or
-encoded audio as `bytes`, `bytearray`, `memoryview` or `io.BytesIO`.
-
-## Decoding
-
-### `AudioDecoder`
-
-```python
-decoder = avioflow.AudioDecoder(
-    output_sample_rate=16000,   # resample; omit to keep the source rate
-    output_num_channels=1,      # remix; omit to keep the source channels
-    input_format="s16le",       # required for streaming
-    input_sample_rate=48000,    # required for raw PCM streaming
-    input_channels=2,           # required for raw PCM streaming
-)
-```
-
-| Method | Returns | Description |
-| ------ | ------- | ----------- |
-| `load_file(source)` | `Metadata` | Open a path, URL or device. |
-| `load_buffer(source)` | `Metadata` | Open complete file bytes in memory. |
-| `feed(data)` | `None` | Push encoded bytes for streaming decode. |
-| `flush()` | `None` | Mark streaming input complete. |
-| `get_samples(start_seconds=0.0, stop_seconds=None)` | `ndarray` | Decode `[start, stop)` in seconds. |
-| `get_frame()` | `ndarray \| None` | Decode one frame; `None` at end of stream. |
-| `is_finished()` | `bool` | Whether the stream is exhausted. |
-| `get_metadata()` | `Metadata` | Current stream metadata. |
-
-### Offline decoding
-
-```python
-decoder = avioflow.AudioDecoder(output_sample_rate=16000)
-meta = decoder.load_file("audio.mp3")
-samples = decoder.get_samples()
-
-print(f"{samples.shape[0]} channels x {samples.shape[1]} samples")
-```
-
-`load_file` reports the *source* stream. The resampler is not configured until
-the first frame is decoded, so when `output_sample_rate` is set the new rate
-appears in `get_metadata()` after decoding rather than in the value `load_file`
-returns.
-
-### Time-range decoding
-
-```python
-decoder = avioflow.AudioDecoder()
-decoder.load_file("audio.mp3")
-
-# Seconds 10.3 through 20.3, exclusive of the end
-window = decoder.get_samples(10.3, 20.3)
-
-# From 30s to the end
-tail = decoder.get_samples(30.0)
-```
-
-Each call seeks independently, so one decoder can serve many ranges. Range
-decoding requires offline mode; in stream mode `get_samples()` drains whatever
-is currently buffered and the range arguments do not apply.
-
-### Frame-by-frame
-
-```python
-decoder = avioflow.AudioDecoder()
-decoder.load_file("audio.mp3")
-
-total = 0
-while (frame := decoder.get_frame()) is not None:
-    total += frame.shape[1]       # frame is (channels, samples)
-```
-
-### Streaming decode
-
-```python
-decoder = avioflow.AudioDecoder(input_format="mp3")
-
-while chunk := stream.read(4096):
-    decoder.feed(chunk)
-    samples = decoder.get_samples()
-    if samples.size:
-        process(samples)
-
-decoder.flush()                   # then drain the remainder
-remaining = decoder.get_samples()
-```
-
-`flush()` discards nothing. It marks input complete so buffered bytes and
-codec-delayed frames can still be drained. For raw PCM input, also pass
-`input_sample_rate` and `input_channels`.
-
-## Encoding
-
-```python
-avioflow.save("out.wav", samples, avioflow.AudioWriteOptions(
-    container_format="wav",
-    codec_name="pcm_s16le",
-    sample_rate=16000,
-))
-```
-
-`samples` is any array-like shaped `(channels, samples)`; it is converted to
-`float32` as needed.
-
-### `AudioWriteOptions`
-
-| Attribute | Common values |
-| --------- | ------------- |
-| `codec_name` | `"pcm_s16le"`, `"flac"`, `"aac"`, `"libmp3lame"`, `"libopus"` |
-| `container_format` | `"wav"`, `"flac"`, `"mp4"`, `"ogg"`, `"adts"` |
-| `sample_format` | `"s16"`, `"s32"`, `"flt"`, `"fltp"` |
-| `sample_rate` | 8000, 16000, 44100, 48000 |
-| `num_channels` | 1, 2 |
-| `bit_rate` | 128000, 192000, 320000 |
-| `overwrite` | Defaults to `True` |
-
-Unset fields are inferred from the container and the input samples. A format
-preset is also available:
-
-```python
-options = avioflow.AudioWriteOptions("wav", 16000, 1)   # format, rate, channels
-```
-
-## Resampling
-
-Two entry points: `resample` for a buffer held in full, `AudioResampler` for
-audio arriving in chunks. Both work on any array, not only avioflow output, so a
-NumPy array from another library can be resampled directly.
-
-To resample *while decoding*, pass `output_sample_rate` to `AudioDecoder`
-instead; that avoids a second pass over the samples.
-
-### One-shot
-
-```python
-downsampled = avioflow.resample(samples, 44100, 16000)
-mono = avioflow.resample(samples, 44100, 16000, output_num_channels=1)
-```
-
-### Chunked
-
-```python
+import avioflow as av
 import numpy as np
 
-resampler = avioflow.AudioResampler(44100, 16000)
-parts = [resampler.process(chunk) for chunk in chunks]
-parts.append(resampler.flush())
-out = np.concatenate([p for p in parts if p.size], axis=1)
+audio = av.load_audio("input.wav")
+samples, rate = audio
+clip = av.load_audio("input.wav", dtype=np.int16, sample_rate=16000,
+                     channels=1, start=1.25, stop=2.5)
+av.save_audio("clip.flac", clip)
+av.save_audio("copy.wav", samples, rate)
+pcm = av.convert_audio(audio, sample_rate=8000, dtype=np.float32)
+av.transcode_audio("input.mp3", "output.wav")
 ```
 
-`flush()` is not optional. The resampler holds back the last few milliseconds to
-keep filter continuity, and skipping the flush discards them. Filter state
-carries across `process` calls, so chunked output matches a one-shot conversion
-sample for sample — calling `resample` per chunk instead would introduce a
-discontinuity at every boundary.
+`load_audio` 接受文件路径、bytes、bytearray、memoryview 和 BytesIO。起止时间以秒为单位，区间为 `[start, stop)`，`stop=0` 表示文件末尾。
 
-`output_num_channels` returns 0 until the first `process` call reveals the input
-channel count. The channel count must not change between calls.
+`Audio.samples` 是形状为 `(frames, channels)` 的 NumPy 数组，直接引用解码或转换后的缓冲区。默认保留解码器采样类型。可指定 `uint8`、`int16`、`int32`、`int64`、`float32`、`float64`。输入可用一维单声道数组。非连续输入会复制为连续数组。
 
-## Metadata
+## 系统声音与麦克风
 
 ```python
-meta = avioflow.info("audio.mp3")
+with av.AudioCapture.system() as capture:
+    while True:
+        frame = capture.read()
+        if frame is None:
+            break
+        asr.accept(frame.samples[:, 0], capture.info()["timestamp_us"])
 ```
 
-| Attribute | Type | Description |
-| --------- | ---- | ----------- |
-| `duration` | `float` | Seconds; 0 for live streams. |
-| `num_samples` | `int` | Samples per channel; updated at EOF for streams. |
-| `sample_rate` | `int` | Hz. |
-| `num_channels` | `int` | 1 for mono, 2 for stereo. |
-| `sample_format` | `str` | Source format, e.g. `"fltp"`. |
-| `codec` | `str` | Decoder name, e.g. `"mp3float"`. |
-| `bit_rate` | `int` | Bits per second. |
-| `container` | `str` | Container format, e.g. `"mp3"`. |
+`asr` 由应用提供。默认每次返回 20 ms 的 16 kHz 单声道 float32 音频。可设置 `sample_rate`、`channels`、`dtype`、`frame_ms` 和 `buffer_ms`。默认缓冲 500 ms，溢出时丢弃最早的数据。`info()` 返回块起始时间戳、累计丢帧数 `dropped_frames` 和源采样率 `source_rate`。
 
-Note `codec` is the FFmpeg *decoder* name, so an MP3 file reports
-`"mp3float"` while `container` reports `"mp3"`.
+`read()` 阻塞时释放 GIL。另一线程调用 `stop()` 后，读取返回 `None`。用 `AudioCapture.microphone()` 打开麦克风，`AudioCapture.devices()` 枚举设备，`AudioCapture.device(id)` 打开指定设备。
 
-## Devices and diagnostics
+Windows 使用 WASAPI。macOS 13 及以上的系统声音采集需要屏幕与系统音频录制权限。macOS 麦克风采集需要宿主应用 Info.plist 中的 `NSMicrophoneUsageDescription`。Linux 暂无原生采集后端。
+
+## 流式音频
 
 ```python
-for dev in avioflow.DeviceManager.list_audio_devices():
-    print(f"{dev.name}: {dev.description} (output={dev.is_output})")
-
-# Open a device by passing its name as the source
-decoder = avioflow.AudioDecoder()
-decoder.load_file("audio=Microphone")
-
-avioflow.set_log_level("debug")   # quiet, error, warning, info, debug, trace
+with av.AudioEncoder(container="wav") as encoder:
+    for frame in av.AudioDecoder("input.mp3", sample_rate=16000, channels=1):
+        encoder.write(frame)
+data = encoder.bytes()
 ```
 
-## Build from source
+- `AudioEncoder(path)` 写入文件。省略路径时写入内存，调用 `finish()` 或正常退出上下文后用 `bytes()` 取结果。
+- `AudioDecoder.stream(input_format="s16le", input_sample_rate=16000, input_channels=1)` 接收分块输入。每次 `feed(data)` 后循环 `read()`，遇到 `BlockingIOError` 时送入下一块。调用 `finish_input()` 后读取至 `None`。
+- `AudioConverter(sample_rate=16000).process(frame)` 转换音频。复用同一转换器处理连续输入，结束后循环调用 `finish()` 直到返回 `None`。
 
-```bash
-pip install ./python
+## 视频音轨
+
+```python
+info = av.probe("video.mp4")
+av.extract_audio("video.mp4", "original.m4a")
+av.replace_audio("video.mp4", "speech.wav", "dub.mp4", codec="aac", bit_rate=128000)
+av.append_audio("video.mp4", "voice.m4a", "dual.mkv")
 ```
 
-Building compiles the C++ core, so the host needs a C++17 compiler and CMake
-3.20 or newer. FFmpeg is fetched automatically during the CMake configure step.
-
-Run the tests against a checkout:
-
-```bash
-python -m pytest python/tests
-```
-
-## License
-
-MIT
+视频按包复制。音频默认复制，设置 `codec` 时转码。`stream_index` 指定音频来源文件中的绝对流索引。写入已有文件需要 `overwrite=True`。`av.capabilities("muxers")` 列出可用封装器。

@@ -1,192 +1,148 @@
-/**
- * avioflow WebAssembly Type Definitions
- */
-
-/** Audio metadata */
-export interface Metadata {
-    duration: number;
-    sampleRate: number;
-    numChannels: number;
-    codec: string;
-    numSamples: number;
-    sampleFormat: string;
-    bitRate: number;
-    container: string;
+export type SampleType = "auto" | "u8" | "s16" | "s32" | "s64" | "f32" | "f64";
+export type Samples =
+  | Uint8Array
+  | Int16Array
+  | Int32Array
+  | BigInt64Array
+  | Float32Array
+  | Float64Array;
+export type Binary = ArrayBuffer | ArrayBufferView;
+export interface PCM {
+  samples: Samples;
+  sampleRate: number;
+  channels?: number;
 }
-
-/** Decode options */
-export interface DecodeOptions {
-    /** Target output sample rate; -1 or omitted preserves the source rate. */
-    outputSampleRate?: number;
-    /** Target output channels; -1 or omitted preserves the source channel count. */
-    outputNumChannels?: number;
+export interface Audio extends PCM {
+  channels: number;
+  frames: number;
 }
-
-/** Streaming decoder options */
-export interface StreamOptions extends DecodeOptions {
-    inputSampleRate?: number;
-    inputChannels?: number;
-    inputFormat?: string;
-    /** Container stream index of the audio track to decode, from getStreams(). */
-    audioStreamIndex?: number;
+export interface AudioFormat {
+  dtype?: SampleType;
+  sampleRate?: number;
+  channels?: number;
 }
-
-/** One stream of an opened container (audio, video, subtitle, ...). */
+export interface DecodeOptions extends AudioFormat {
+  inputFormat?: string;
+  inputSampleRate?: number;
+  inputChannels?: number;
+  streamIndex?: number;
+}
+export interface EncodeOptions extends AudioFormat {
+  codec?: string;
+  container?: string;
+  bitRate?: number;
+  overwrite?: boolean;
+}
+export interface TrackOptions extends EncodeOptions {
+  streamIndex?: number;
+}
 export interface StreamInfo {
-    index: number;
-    /** "audio", "video", "subtitle", "data" or "attachment". */
-    mediaType: string;
-    codec: string;
-    language: string;
-    sampleRate: number;
-    numChannels: number;
-    bitRate: number;
-    duration: number;
-    isDefault: boolean;
+  index: number;
+  mediaType: string;
+  codec: string;
+  language: string;
+  isDefault: boolean;
+  sampleRate: number;
+  channels: number;
+  bitRate: number;
+  duration: number;
 }
-
-/** Load result */
-export interface LoadResult {
-    metadata: Metadata;
-    samples: Float32Array[];
+export interface MediaInfo {
+  container: string;
+  duration: number;
+  streams: StreamInfo[];
 }
-
-/** AudioDecoder class */
-export declare class AudioDecoder {
-    constructor(options?: StreamOptions);
-    
-    /** Load audio from a path in the Emscripten virtual filesystem. */
-    loadFile(path: string): Metadata;
-    
-    /** Load complete audio bytes from buffer */
-    loadBuffer(buffer: ArrayBuffer | Uint8Array): Metadata;
-    
-    /** Feed data for streaming decode */
-    feed(data: Uint8Array): void;
-
-    /** Mark stream input complete */
-    flush(): void;
-    
-    /** Decode next frame */
-    getFrame(): Float32Array[] | null;
-    
-    /**
-     * Decode samples in the half-open range [startSeconds, stopSeconds).
-     * Offline mode only. Pass -1 for stopSeconds to decode to the end.
-     */
-    getSamples(startSeconds?: number, stopSeconds?: number): Float32Array[];
-    
-    /** Get metadata */
-    getMetadata(): Metadata;
-
-    /** List every stream of the opened container, including video. */
-    getStreams(): StreamInfo[];
-    
-    /** Check if finished */
-    isFinished(): boolean;
+export interface AudioDecoder {
+  info(): MediaInfo;
+  seek(seconds: number): void;
+  /** undefined requests more input, null marks EOF. */
+  read(): Audio | undefined | null;
+  readAll(stop?: number): Audio;
+  feed(chunk: Binary): void;
+  finishInput(): void;
+  close(): void;
 }
-
-/** Encode options for save() */
-export interface WriteOptions {
-    codecName?: string;
-    containerFormat?: string;
-    sampleRate?: number;
-    numChannels?: number;
-    bitRate?: number;
-    sampleFormat?: string;
-    overwrite?: boolean;
+export interface AudioEncoder {
+  write(frame: PCM): void;
+  finish(): void;
+  bytes(): Uint8Array;
+  close(): void;
 }
-
-/** Options for the AudioResampler constructor */
-export interface ResampleOptions {
-    /** Source sample rate in Hz. Required, must be greater than zero. */
-    inputSampleRate: number;
-    /** Target sample rate in Hz. Required, must be greater than zero. */
-    outputSampleRate: number;
-    /** Target channel count. Defaults to the input channel count. */
-    outputNumChannels?: number;
+export interface AudioConverter {
+  process(frame: PCM): Audio;
+  finish(): Audio | null;
+  close(): void;
 }
-
-/**
- * Stateful resampler for audio that arrives in chunks.
- *
- * Filter state is preserved across `process()` calls, so consecutive chunks join
- * without discontinuities. `flush()` is not optional: the resampler holds back
- * the last few milliseconds of audio, and skipping the flush discards them.
- */
-export declare class AudioResampler {
-    constructor(options: ResampleOptions);
-    /** Resample one chunk; may emit fewer samples than the ratio suggests. */
-    process(channels: Float32Array[]): Float32Array[];
-    /** Drain buffered samples. Call once after the final process(). */
-    flush(): Float32Array[];
-    /** The output sample rate the resampler was configured with. */
-    outputSampleRate(): number;
-    /** Output channel count. Zero until the first process() call. */
-    outputNumChannels(): number;
-    /** Release the underlying WASM object. */
-    delete(): void;
+export interface Avioflow {
+  FS: {
+    writeFile(path: string, data: Uint8Array): void;
+    readFile(path: string): Uint8Array;
+    unlink(path: string): void;
+    mkdir(path: string): void;
+    mount(type: unknown, options: object, path: string): unknown;
+    unmount(path: string): void;
+    filesystems: Record<string, unknown>;
+  };
+  AudioDecoder: {
+    new (source: string | Binary, options?: DecodeOptions): AudioDecoder;
+    stream(options: DecodeOptions & { inputFormat: string }): AudioDecoder;
+  };
+  AudioEncoder: new (
+    path?: string | null,
+    options?: EncodeOptions,
+  ) => AudioEncoder;
+  AudioConverter: new (options?: AudioFormat) => AudioConverter;
+  loadAudio(
+    source: string | Binary,
+    options?: DecodeOptions & { start?: number; stop?: number },
+  ): Audio;
+  convertAudio(audio: PCM, options: AudioFormat): Audio;
+  saveAudio(path: null, audio: PCM, options?: EncodeOptions): Uint8Array;
+  saveAudio(path: string, audio: PCM, options?: EncodeOptions): void;
+  probe(path: string): MediaInfo;
+  transcodeAudio(source: string, output: string, options?: EncodeOptions): void;
+  extractAudio(source: string, output: string, options?: TrackOptions): void;
+  replaceAudio(
+    video: string,
+    audio: string,
+    output: string,
+    options?: TrackOptions,
+  ): void;
+  appendAudio(
+    video: string,
+    audio: string,
+    output: string,
+    options?: TrackOptions,
+  ): void;
+  capabilities(
+    kind: "decoders" | "encoders" | "demuxers" | "muxers",
+  ): Record<string, string>;
+  setLogLevel(level: number): void;
+  stats(): {
+    buffersCreated: number;
+    pcmBytesCopied: number;
+    conversionCalls: number;
+  };
 }
+export function createAvioflow(config?: {
+  locateFile?: (name: string, prefix: string) => string;
+  wasmBinary?: Uint8Array;
+  printErr?: (text: string) => void;
+}): Promise<Avioflow>;
 
-/** Avioflow WASM module interface */
-export interface AvioflowModule {
-    AudioDecoder: typeof AudioDecoder;
-    AudioResampler: typeof AudioResampler;
-    setLogLevel(level: string): void;
-    /** Decodes a path in the Emscripten virtual filesystem, not a network URL. */
-    load(path: string, options?: DecodeOptions): LoadResult;
-    loadBuffer(buffer: ArrayBuffer | Uint8Array, options?: DecodeOptions): LoadResult;
-    /** Encodes samples to a path in the Emscripten virtual filesystem. */
-    save(path: string, channels: Float32Array[], options?: WriteOptions): void;
-    /**
-     * Resample a complete buffer in one call.
-     * @param outputNumChannels Target channel count; pass -1 to keep the input count.
-     */
-    resample(
-        channels: Float32Array[],
-        inputSampleRate: number,
-        outputSampleRate: number,
-        outputNumChannels: number
-    ): Float32Array[];
-    getSupportedDecoders(): string[];
-    getSupportedEncoders(): string[];
-    getSupportedInputFormats(): string[];
-    getSupportedOutputFormats(): string[];
-    /**
-     * Emscripten virtual filesystem. Mount a real directory (NODEFS, Node.js) or
-     * File/Blob list (WORKERFS, Web Worker only) and pass the mounted path to
-     * AudioDecoder.loadFile() to decode large videos without copying them into
-     * the WASM heap.
-     */
-    FS: {
-        mkdir(path: string): void;
-        mount(type: unknown, opts: Record<string, unknown>, mountpoint: string): void;
-        unmount(mountpoint: string): void;
-        filesystems: { NODEFS: unknown; WORKERFS: unknown; MEMFS: unknown };
-    };
-    /**
-     * Message of a C++ exception thrown to JavaScript, which otherwise arrives as
-     * an opaque number. Returns [exceptionType, message].
-     */
-    getExceptionMessage(exception: number): [string, string];
+export interface CaptureOptions {
+  sampleRate?: number;
+  frameMs?: number;
+  bufferMs?: number;
 }
-
-/** Create and initialize the WASM module */
-export declare function createAvioflow(): Promise<AvioflowModule>;
-
-/** Initialize avioflow (alias) */
-export declare function initAvioflow(): Promise<AvioflowModule>;
-
-/** Decode audio buffer */
-export declare function decodeAudioBuffer(
-    buffer: ArrayBuffer | Uint8Array,
-    options?: DecodeOptions
-): Promise<LoadResult>;
-
-/** Decode audio from URL */
-export declare function decodeAudioUrl(
-    url: string,
-    options?: DecodeOptions
-): Promise<LoadResult>;
-
-export default createAvioflow;
+export class AudioCapture {
+  private constructor();
+  static devices(): Promise<{ id: string; name: string }[]>;
+  static system(options?: CaptureOptions): Promise<AudioCapture>;
+  static microphone(
+    options?: CaptureOptions & { deviceId?: string },
+  ): Promise<AudioCapture>;
+  read(): Promise<(Audio & { samples: Float32Array }) | null>;
+  info(): { timestampUs: number; droppedFrames: number; sourceRate: number };
+  stop(): Promise<void>;
+}

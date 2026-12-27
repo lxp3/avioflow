@@ -95,7 +95,6 @@ jobs:
           cmake -S . -B build-java \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=OFF \
-            -DAVIOFLOW_ENABLE_WASAPI=OFF \
             -DAVIOFLOW_ENABLE_PYTHON=OFF \
             -DAVIOFLOW_ENABLE_NODE_JS=OFF \
             -DAVIOFLOW_ENABLE_JAVA=ON \
@@ -134,7 +133,6 @@ jobs:
           cmake -S . -B build-java `
             -A $Platform `
             -DBUILD_SHARED_LIBS=OFF `
-            -DAVIOFLOW_ENABLE_WASAPI=ON `
             -DAVIOFLOW_ENABLE_PYTHON=OFF `
             -DAVIOFLOW_ENABLE_NODE_JS=OFF `
             -DAVIOFLOW_ENABLE_JAVA=ON `

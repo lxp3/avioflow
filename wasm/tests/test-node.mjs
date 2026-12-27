@@ -1,159 +1,85 @@
-/**
- * Node.js test for avioflow WASM module
- * Run with: node --experimental-wasm-modules test-node.mjs
- */
-import { readFileSync } from 'fs';
-import { fileURLToPath } from 'url';
-import { dirname, join } from 'path';
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createAvioflow, AudioCapture } from "avioflow-wasm";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
+const av = await createAvioflow();
+const wav = readFileSync(
+  new URL("../../public/wavs/zh-s16.wav", import.meta.url),
+);
+const src = av.loadAudio(wav);
 
-// Test audio files
-const MP3_PATH = join(__dirname, '../../public/wavs/TownTheme.mp3');
-const WAV_PATH = join(__dirname, '../../public/wavs/zh.wav');
-const OPUS_PATH = join(__dirname, '../../public/wavs/Y0000000000_--5llN02F84.opus');
+test("native PCM ownership, formats, range and error recovery", () => {
+  assert.equal(src.sampleRate, 16000);
+  assert(src.samples instanceof Int16Array);
+  for (const [dtype, expected] of Object.entries({
+    u8: Uint8Array,
+    s16: Int16Array,
+    s32: Int32Array,
+    s64: BigInt64Array,
+    f32: Float32Array,
+    f64: Float64Array,
+  })) {
+    const frame = av.loadAudio(wav, {
+      dtype,
+      sampleRate: 8000,
+      channels: 2,
+      start: 0.1,
+      stop: 0.3,
+    });
+    assert(frame.samples instanceof expected);
+    assert.equal(frame.frames, 1600);
+    assert.equal(frame.samples.length, 3200);
+  }
+  assert.throws(() => av.loadAudio(new Uint8Array([0, 1, 2])), Error);
+  assert.throws(() => av.loadAudio(wav, { dtype: "bad" }), TypeError);
+  assert.throws(() => av.probe("/missing"), /open input/);
+  assert("wav" in av.capabilities("muxers"));
+  assert.deepEqual(av.loadAudio(av.saveAudio(null, src)).samples, src.samples);
+  assert(av.stats().buffersCreated > 0);
+});
 
-async function main() {
-    console.log('=== avioflow WASM Node.js Test ===\n');
-    
-    // Import WASM module
-    console.log('[1/5] Loading WASM module...');
-    const start = performance.now();
-    
-    const createAvioflow = (await import('../dist/avioflow.js')).default;
-    const avioflow = await createAvioflow();
-    
-    console.log(`  Module loaded in ${(performance.now() - start).toFixed(1)}ms`);
-    console.log(`  Available: ${Object.keys(avioflow).join(', ')}\n`);
-    
-    // Set log level
-    avioflow.setLogLevel('warning');
-    
-    // Test 1: Load MP3 from buffer
-    console.log('[2/5] Testing MP3 decode from buffer...');
-    try {
-        const mp3Data = readFileSync(MP3_PATH);
-        console.log(`  File size: ${mp3Data.length} bytes`);
-        
-        const decodeStart = performance.now();
-        const result = avioflow.loadBuffer(new Uint8Array(mp3Data), {});
-        const elapsed = (performance.now() - decodeStart).toFixed(1);
-        
-        console.log(`  Duration: ${result.metadata.duration.toFixed(2)}s`);
-        console.log(`  Sample Rate: ${result.metadata.sampleRate}Hz`);
-        console.log(`  Channels: ${result.metadata.numChannels}`);
-        console.log(`  Codec: ${result.metadata.codec}`);
-        console.log(`  Samples: ${result.samples[0]?.length || 0}`);
-        console.log(`  Decode time: ${elapsed}ms`);
-        console.log('  ✓ MP3 decode PASSED\n');
-    } catch (e) {
-        console.log(`  ✗ MP3 decode FAILED: ${e.message}\n`);
-    }
-    
-    // Test 2: Load WAV with resampling
-    console.log('[3/5] Testing WAV decode with resampling...');
-    try {
-        const wavData = readFileSync(WAV_PATH);
-        console.log(`  File size: ${wavData.length} bytes`);
-        
-        const decodeStart = performance.now();
-        const result = avioflow.loadBuffer(new Uint8Array(wavData), {
-            outputSampleRate: 8000,
-            outputNumChannels: 1
-        });
-        const elapsed = (performance.now() - decodeStart).toFixed(1);
-        
-        console.log(`  Original: ${result.metadata.sampleRate}Hz`);
-        console.log(`  Resampled samples: ${result.samples[0]?.length || 0}`);
-        console.log(`  Decode time: ${elapsed}ms`);
-        console.log('  ✓ WAV resample PASSED\n');
-    } catch (e) {
-        console.log(`  ✗ WAV resample FAILED: ${e.message}\n`);
-    }
-    
-    // Test 3: Streaming decode
-    console.log('[4/5] Testing streaming decode...');
-    try {
-        const mp3Data = readFileSync(MP3_PATH);
-        
-        const decoder = new avioflow.AudioDecoder({
-            inputFormat: 'mp3'
-        });
-        
-        // Push in 100ms chunks
-        const chunkSize = 4096;
-        let offset = 0;
-        let totalSamples = 0;
-        let frameCount = 0;
-        
-        const streamStart = performance.now();
-        
-        while (offset < mp3Data.length) {
-            const chunk = mp3Data.slice(offset, offset + chunkSize);
-            decoder.feed(new Uint8Array(chunk));
-            offset += chunkSize;
-            
-            let frame;
-            while ((frame = decoder.getFrame()) !== null) {
-                totalSamples += frame[0]?.length || 0;
-                frameCount++;
-            }
-        }
-        
-        // Drain
-        while (!decoder.isFinished()) {
-            const frame = decoder.getFrame();
-            if (!frame) break;
-            totalSamples += frame[0]?.length || 0;
-            frameCount++;
-        }
-        
-        const elapsed = (performance.now() - streamStart).toFixed(1);
-        
-        console.log(`  Chunks pushed: ${Math.ceil(mp3Data.length / chunkSize)}`);
-        console.log(`  Frames decoded: ${frameCount}`);
-        console.log(`  Total samples: ${totalSamples}`);
-        console.log(`  Time: ${elapsed}ms`);
-        console.log('  ✓ Streaming decode PASSED\n');
-    } catch (e) {
-        console.log(`  ✗ Streaming decode FAILED: ${e.message}\n`);
-    }
-    
-    // Test 5: getSamples time-range seeking across a long Ogg/Opus file
-    console.log('[5/5] Testing getSamples(start, stop) seeking on a long Opus file...');
-    try {
-        const opusData = readFileSync(OPUS_PATH);
-        const decoder = new avioflow.AudioDecoder();
-        decoder.loadBuffer(new Uint8Array(opusData), {});
-
-        const meta = decoder.getMetadata();
-        console.log(`  Duration: ${meta.duration.toFixed(2)}s, Sample rate: ${meta.sampleRate}Hz`);
-
-        // Ranges chosen to cross every page boundary, including well past 1300s
-        // where a stale/incompatible WASM build previously returned empty samples.
-        const ranges = [[0, 50], [700, 750], [1300, 1350], [1900, 1950], [2400, meta.duration]];
-        let allPassed = true;
-
-        for (const [startSeconds, stopSeconds] of ranges) {
-            const samples = decoder.getSamples(startSeconds, stopSeconds);
-            const numSamples = samples[0]?.length || 0;
-            const expectedSamples = Math.round((stopSeconds - startSeconds) * meta.sampleRate);
-            const withinTolerance = Math.abs(numSamples - expectedSamples) < meta.sampleRate * 0.1;
-
-            console.log(`  [${startSeconds}s, ${stopSeconds.toFixed(1)}s) -> ${numSamples} samples` +
-                (withinTolerance ? '' : ` (expected ~${expectedSamples})`));
-
-            if (numSamples === 0 || !withinTolerance) {
-                allPassed = false;
-            }
-        }
-
-        console.log(allPassed ? '  ✓ Opus range seeking PASSED\n' : '  ✗ Opus range seeking FAILED\n');
-    } catch (e) {
-        console.log(`  ✗ Opus range seeking FAILED: ${e.message}\n`);
-    }
-
-    console.log('=== All WASM tests completed ===');
-}
-
-main().catch(console.error);
+test("streaming PCM, converter tail and encoder", () => {
+  const d = av.AudioDecoder.stream({
+    inputFormat: "s16le",
+    inputSampleRate: 16000,
+    inputChannels: 1,
+  });
+  const c = new av.AudioConverter({ sampleRate: 8000 });
+  const e = new av.AudioEncoder();
+  try {
+    assert.equal(d.read(), undefined);
+    const data = new Uint8Array(src.samples.buffer);
+    d.feed(data.subarray(0, 3));
+    d.feed(data.subarray(3));
+    d.finishInput();
+    for (let f; (f = d.read()) !== null;) e.write(c.process(f));
+    for (let f; (f = c.finish());) e.write(f);
+    e.finish();
+    const out = av.loadAudio(e.bytes());
+    assert.equal(out.frames, src.frames / 2);
+    assert.deepEqual(
+      out.samples,
+      av.convertAudio(src, { sampleRate: 8000 }).samples,
+    );
+  } finally {
+    d.close();
+    c.close();
+    e.close();
+  }
+});
+test("virtual files", () => {
+  av.FS.writeFile("/in.wav", wav);
+  av.transcodeAudio("/in.wav", "/out.flac");
+  assert.equal(av.probe("/out.flac").streams[0].codec, "flac");
+  const d = new av.AudioDecoder("/out.flac");
+  try {
+    assert.equal(d.info().streams[0].channels, 1);
+    assert.deepEqual(d.readAll().samples, src.samples);
+  } finally {
+    d.close();
+  }
+});
+test("Node has no browser capture", async () => {
+  await assert.rejects(AudioCapture.system(), /browser/);
+});

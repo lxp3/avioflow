@@ -1,16 +1,15 @@
 [build-system]
-requires = ["scikit-build-core>=0.10", "pybind11>=2.13", "numpy"]
+requires = ["scikit-build-core>=0.10", "pybind11>=2.13"]
 build-backend = "scikit_build_core.build"
 
 [project]
 name = "avioflow"
 version = "0.8.1"
-description = "High-performance audio decoding with FFmpeg and C++"
+description = "Audio processing and video soundtrack editing with FFmpeg"
 readme = "README.md"
 authors = [{name = "lxp3"}]
 requires-python = ">=3.8"
-dependencies = [
-]
+dependencies = ["numpy>=1.20"]
 license = {text = "MIT"}
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -25,16 +24,15 @@ classifiers = [
     "Topic :: Multimedia :: Sound/Audio",
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS :: MacOS X",
 ]
 
 [tool.scikit-build]
-# Pass options to CMake - use parent directory as source
+wheel.packages = ["avioflow"]
 cmake.source-dir = ".."
 cmake.args = [
     "-DAVIOFLOW_ENABLE_PYTHON=ON",
-    "-DAVIOFLOW_ENABLE_WASAPI=ON",
     "-DAVIOFLOW_BUILD_TESTS=OFF",
 ]
 
-# Ensure the build directory is separate
-build-dir = "build/{wheel_tag}"
+build-dir = "build/wheel-{wheel_tag}"

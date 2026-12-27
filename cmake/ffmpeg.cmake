@@ -51,17 +51,29 @@ function(_avioflow_remove_unavailable_atomic)
     endforeach()
 endfunction()
 
-if(EMSCRIPTEN)
-    include(cmake/ffmpeg-wasm.cmake)
-    return()
-endif()
-
 _avioflow_normalize_arch(_ffmpeg_arch)
-
 if(BUILD_SHARED_LIBS)
     set(_ffmpeg_linkage "shared")
 else()
     set(_ffmpeg_linkage "static")
+endif()
+
+set(FFMPEG_ROOT "" CACHE PATH "Explicit FFmpeg SDK root")
+if(NOT FFMPEG_ROOT AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+    set(_local_sdk "${PROJECT_SOURCE_DIR}/../ffmpeg-build/outputs/ffmpeg-7.1-${_ffmpeg_linkage}-${_ffmpeg_arch}-linux-gnu")
+    if(EXISTS "${_local_sdk}/lib/cmake/FFmpeg/FFmpegConfig.cmake")
+        get_filename_component(FFMPEG_ROOT "${_local_sdk}" ABSOLUTE)
+    endif()
+endif()
+
+if(FFMPEG_ROOT)
+    message(STATUS "Using FFmpeg SDK: ${FFMPEG_ROOT}")
+    set(FFmpeg_DIR "${FFMPEG_ROOT}/lib/cmake/FFmpeg")
+    find_package(FFmpeg CONFIG REQUIRED PATHS "${FFMPEG_ROOT}" NO_DEFAULT_PATH)
+    _avioflow_remove_unavailable_atomic()
+    set(FFMPEG_LIB_DIR "${FFmpeg_LIBRARY_DIR}")
+    set(FFMPEG_BIN_DIR "${FFmpeg_BINARY_DIR}")
+    return()
 endif()
 
 if(WIN32)
@@ -149,7 +161,7 @@ if(NOT FFMPEG_ROOT)
     )
 endif()
 
-set(FFMPEG_ROOT "${FFMPEG_ROOT}" CACHE PATH "FFmpeg root" FORCE)
+
 set(FFmpeg_DIR "${FFMPEG_ROOT}/lib/cmake/FFmpeg" CACHE PATH "FFmpeg CMake package directory" FORCE)
 
 message(STATUS "FFmpeg Root set to: ${FFMPEG_ROOT}")
