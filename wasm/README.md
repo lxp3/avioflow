@@ -2,6 +2,63 @@
 
 浏览器与 Node.js 18+ 使用同一个 ES 模块。音频处理需要 WebAssembly SIMD 和 BigInt。
 
+## 浏览器大文件
+
+在 HTTPS 或 localhost 下，直接将 `<input type="file">` 选中的 File 或 Blob 传给模块导出的异步函数。每个任务在独立的 Web Worker 中运行，按需读取文件。随机读取时使用小窗口，连续读取时逐步扩大到 512 KiB。
+
+```js
+import * as av from "avioflow-wasm";
+
+const file = fileInput.files[0];
+const info = await av.probe(file);
+const controller = new AbortController();
+cancelButton.onclick = () => controller.abort();
+
+const result = await av.extractAudio(file, {
+    container: "m4a",
+    signal: controller.signal,
+    onProgress: ({bytesRead, readCalls}) => console.log(bytesRead, readCalls)
+});
+try {
+    console.log(result.stats);
+    await processFile(result.file);
+} finally {
+    await result.close();
+}
+```
+
+文件输出需要浏览器支持源私有文件系统（OPFS）和同步文件访问句柄。输出按块写入 OPFS，空间需求取决于输出大小。`processFile` 由应用提供。使用完 `result.file` 后调用 `close()` 删除临时文件。任务失败或取消时自动清理。
+
+向用户指定的文件保存时，在点击事件中取得文件句柄。任务完成后从 OPFS 流式写入目标文件，自动删除临时文件。
+
+```js
+const output = await showSaveFilePicker({suggestedName: "speech.wav"});
+await av.transcodeAudio(file, {output, sampleRate: 16000, channels: 1});
+```
+
+| 函数 | 默认输出 |
+|---|---|
+| `extractAudio(file, options)` | M4A，复制音轨 |
+| `transcodeAudio(file, options)` | WAV，重新编码 |
+| `replaceAudio(video, audio, options)` | MP4，替换音轨 |
+| `appendAudio(video, audio, options)` | Matroska，追加音轨 |
+
+输出容器依次取 `container`、目标文件扩展名和默认值。音轨复制要求源编码与目标容器兼容，转码时显式传入 `codec`。MP4/MOV 提取音频时按采样索引跳过视频包，实际读取量取决于交错方式和索引。合并视频仍需读取保留的视频包。
+
+逐块读取 PCM 时，消费者请求下一块才继续解码。省略 `frameMs` 时按解码帧返回。指定分块时长后，最后一块可能较短。提前退出循环会关闭 Worker。
+
+```js
+for await (const frame of av.decodeAudio(file, {
+    sampleRate: 16000, channels: 1, dtype: "f32", frameMs: 20
+})) {
+    await asr.accept(frame.samples);
+}
+```
+
+`stats` 提供输入文件总大小 `inputBytes`、Blob 切片读取字节数 `bytesRead`、读取次数 `readCalls`、非连续读取次数 `seeks` 和写入字节数 `bytesWritten`。回读和文件头重写计入统计。`elapsedMs` 从引擎就绪计至临时文件关闭，`wasmMemoryBytes` 为结束时 WASM 线性内存容量。浏览器还会使用 JS 内存和文件缓存。
+
+在项目根目录运行 `python3 -m http.server 8000`，打开 [文件 I/O 基准](http://localhost:8000/benchmarks/wasm-files.html) 测试本地文件。
+
 ## 读取与保存
 
 ```js

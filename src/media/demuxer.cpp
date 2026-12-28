@@ -1,4 +1,7 @@
 #include "demuxer.h"
+extern "C" {
+#include <libavutil/avstring.h>
+}
 namespace avf {
 Input open_input(const char *path, const char *format, ByteInput *bytes,
                  int rate, int channels) {
@@ -32,12 +35,23 @@ Input open_input(const char *path, const char *format, ByteInput *bytes,
   check(avformat_find_stream_info(raw, nullptr), "probe streams");
   return input;
 }
-int audio_index(AVFormatContext *ctx, bool select, int index) {
+int select_audio_stream(AVFormatContext *ctx, bool select, int index) {
   if (!select)
     index = av_find_best_stream(ctx, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
   require(index >= 0 && unsigned(index) < ctx->nb_streams &&
               ctx->streams[index]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO,
           "no matching audio stream");
+  for (unsigned i = 0; i < ctx->nb_streams; ++i)
+    if (int(i) != index)
+      ctx->streams[i]->discard = AVDISCARD_ALL;
+#ifdef __EMSCRIPTEN__
+  // MOV seeks to individual samples. Bypass AVIO's short forward reads
+  // across video payloads; the browser caches adjacent audio samples.
+  if (ctx->pb && (ctx->pb->seekable & AVIO_SEEKABLE_NORMAL) &&
+      av_match_name("mov", ctx->iformat->name) &&
+      av_find_best_stream(ctx, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0) >= 0)
+    ctx->pb->direct = 1;
+#endif
   return index;
 }
 } // namespace avf

@@ -119,6 +119,7 @@ export interface Avioflow {
   ): Record<string, string>;
   setLogLevel(level: number): void;
   stats(): {
+    wasmMemoryBytes: number;
     buffersCreated: number;
     pcmBytesCopied: number;
     conversionCalls: number;
@@ -146,3 +147,50 @@ export class AudioCapture {
   info(): { timestampUs: number; droppedFrames: number; sourceRate: number };
   stop(): Promise<void>;
 }
+
+export interface FileProgress {
+  inputBytes: number;
+  bytesRead: number;
+  bytesWritten: number;
+  readCalls: number;
+  seeks: number;
+}
+export interface FileOptions {
+  signal?: AbortSignal;
+  onProgress?: (progress: FileProgress) => void;
+}
+export interface FileOutput extends FileOptions {
+  output?: FileSystemFileHandle;
+}
+export interface FileResult {
+  file: File;
+  stats: FileProgress & { elapsedMs: number; wasmMemoryBytes: number };
+  /** Release temporary OPFS storage. Leaves a supplied destination intact. */
+  close(): Promise<void>;
+}
+export function probe(
+  file: Blob,
+  options?: { signal?: AbortSignal },
+): Promise<MediaInfo>;
+export function decodeAudio(
+  file: Blob,
+  options?: DecodeOptions & FileOptions & { start?: number; frameMs?: number },
+): AsyncGenerator<Audio>;
+export function extractAudio(
+  file: Blob,
+  options?: Omit<TrackOptions, "overwrite"> & FileOutput,
+): Promise<FileResult>;
+export function transcodeAudio(
+  file: Blob,
+  options?: Omit<EncodeOptions, "overwrite"> & FileOutput,
+): Promise<FileResult>;
+export function replaceAudio(
+  video: Blob,
+  audio: Blob,
+  options?: Omit<TrackOptions, "overwrite"> & FileOutput,
+): Promise<FileResult>;
+export function appendAudio(
+  video: Blob,
+  audio: Blob,
+  options?: Omit<TrackOptions, "overwrite"> & FileOutput,
+): Promise<FileResult>;

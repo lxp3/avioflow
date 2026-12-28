@@ -1,4 +1,12 @@
 import factory from "../dist/avioflow.js";
+export {
+  probe,
+  decodeAudio,
+  extractAudio,
+  transcodeAudio,
+  replaceAudio,
+  appendAudio,
+} from "./files.js";
 export { AudioCapture } from "./capture.js";
 
 const formats = [

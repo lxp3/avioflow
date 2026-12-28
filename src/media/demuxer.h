@@ -10,5 +10,5 @@ struct AvfMediaInfo {
 namespace avf {
 Input open_input(const char *path, const char *format = nullptr,
                  ByteInput *bytes = nullptr, int rate = 0, int channels = 0);
-int audio_index(AVFormatContext *, bool select, int index);
+int select_audio_stream(AVFormatContext *, bool select, int index);
 } // namespace avf

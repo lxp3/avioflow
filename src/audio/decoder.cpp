@@ -22,10 +22,8 @@ void AvfDecoder::open(const char *path, const char *backend) {
   init();
 }
 void AvfDecoder::init() {
-  index = audio_index(input.get(), options.select_stream, options.stream_index);
-  for (unsigned i = 0; i < input->nb_streams; i++)
-    if (int(i) != index)
-      input->streams[i]->discard = AVDISCARD_ALL;
+  index = select_audio_stream(input.get(), options.select_stream,
+                              options.stream_index);
   auto *s = input->streams[index];
   auto *c = avcodec_find_decoder(s->codecpar->codec_id);
   require(c, "audio decoder unavailable", AVF_ERROR_UNSUPPORTED);

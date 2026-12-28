@@ -1,6 +1,6 @@
-#include <array>
 #include <avioflow/avioflow.hpp>
 #include <emscripten/bind.h>
+#include <emscripten/heap.h>
 
 using namespace avioflow;
 using emscripten::typed_memory_view;
@@ -190,6 +190,7 @@ EMSCRIPTEN_BINDINGS(avioflow_module) {
       "stats", +[]() {
         auto s = avf_audio_stats();
         auto r = val::object();
+        r.set("wasmMemoryBytes", double(emscripten_get_heap_size()));
         r.set("buffersCreated", double(s.buffers_created));
         r.set("pcmBytesCopied", double(s.pcm_bytes_copied));
         r.set("conversionCalls", double(s.conversion_calls));

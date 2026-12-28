@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <title>Avioflow 文件 I/O 基准</title>
+  <h1>浏览器音视频文件 I/O</h1>
+  <input type="file" id="file" accept="audio/*,video/*" />
+  <select id="mode">
+    <option value="extractAudio">提取 AAC 音轨到 M4A</option>
+    <option value="transcodeAudio">转码到 16 kHz 单声道 WAV</option>
+  </select>
+  <button id="run">运行</button>
+  <button id="cancel" disabled>取消</button>
+  <pre id="result"></pre>
+  <script type="module">
+    import * as av from "../wasm/src/index.js";
+    const el = (id) => document.getElementById(id);
+    const render = (stats) =>
+      (el("result").textContent = JSON.stringify(stats, null, 2));
+    el("run").onclick = async () => {
+      const file = el("file").files[0];
+      if (!file) return;
+      const controller = new AbortController();
+      el("run").disabled = true;
+      el("cancel").disabled = false;
+      el("cancel").onclick = () => controller.abort();
+      const start = performance.now();
+      const operation = el("mode").value;
+      const format =
+        operation === "transcodeAudio"
+          ? { sampleRate: 16000, channels: 1 }
+          : {};
+      render({ inputBytes: file.size });
+      let result;
+      try {
+        result = await av[operation](file, {
+          ...format,
+          signal: controller.signal,
+          onProgress: render,
+        });
+        const totalMs = performance.now() - start;
+        render({ ...result.stats, outputBytes: result.file.size, totalMs });
+      } catch (error) {
+        el("result").textContent = error.message;
+      } finally {
+        el("run").disabled = false;
+        el("cancel").disabled = true;
+        await result?.close();
+      }
+    };
+  </script>
+</html>

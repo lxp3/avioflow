@@ -43,9 +43,12 @@ struct VideoTracks {
     check(av_dict_copy(&mux.ctx->metadata, ctx->metadata, 0), "copy metadata");
     for (unsigned i = 0; i < ctx->nb_streams; ++i) {
       auto *s = ctx->streams[i];
-      mapping.push_back(!append && s->codecpar->codec_type == AVMEDIA_TYPE_AUDIO
-                            ? nullptr
-                            : mux.add(s));
+      if (!append && s->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
+        s->discard = AVDISCARD_ALL;
+        mapping.push_back(nullptr);
+      } else {
+        mapping.push_back(mux.add(s));
+      }
     }
   }
   void through(Muxer &mux, int64_t time) {
@@ -60,7 +63,7 @@ struct VideoTracks {
         }
         check(err, "read video");
         auto i = pkt->stream_index;
-        if (!mapping[i]) {
+        if (unsigned(i) >= mapping.size() || !mapping[i]) {
           av_packet_unref(pkt.get());
           continue;
         }
@@ -130,7 +133,8 @@ void tracks(const char *video, const char *audio, const char *dest,
               fmt.layout == AVF_LAYOUT_AUTO,
           "choose an audio codec for conversion");
   auto input = open_input(audio);
-  auto idx = audio_index(input.get(), opts.select_stream, opts.stream_index);
+  auto idx =
+      select_audio_stream(input.get(), opts.select_stream, opts.stream_index);
   auto *source = input->streams[idx];
   Muxer mux(dest, options);
   VideoTracks tracks(video, mux, opts.mode == AVF_APPEND);
