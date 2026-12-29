@@ -7,7 +7,8 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const version = (await readFile(join(root, "version.txt"), "utf8")).trim();
-const target = process.platform + "-" + process.arch;
+const arch = process.argv[2] || process.arch;
+const target = process.platform + "-" + arch;
 const platform = "@lxp3/" + target;
 const name = `avioflow-node-v${version}-${target}.tar.gz`;
 const build = join(root, "build-nodejs");
@@ -53,13 +54,18 @@ try {
     }
   }
   delete process.env.AVIOFLOW_BINDINGS_PATH;
-  // Windows keeps the addon locked until the process that loaded it exits.
-  execFileSync(process.execPath, [
-    "-e",
-    `const av = require("avioflow");
-     if (!av.AudioDecoder || !av.capabilities("decoders").pcm_s16le)
-       throw Error("Invalid Node runtime");`,
-  ], { cwd: stage, stdio: "inherit" });
+  if (arch !== process.arch) {
+    if (process.platform !== "darwin") throw Error("Unsupported cross-build: " + target);
+    execFileSync("lipo", [binary, "-verify_arch", arch]);
+  } else {
+    // Windows keeps the addon locked until the process that loaded it exits.
+    execFileSync(process.execPath, [
+      "-e",
+      `const av = require("avioflow");
+       if (!av.AudioDecoder || !av.capabilities("decoders").pcm_s16le)
+         throw Error("Invalid Node runtime");`,
+    ], { cwd: stage, stdio: "inherit" });
+  }
   await mkdir(dist, { recursive: true });
   // Relative paths also work with Windows tar and drive-letter paths.
   execFileSync("tar", ["-czf", name, "-C", join(stage, "node_modules"), "avioflow", "./@lxp3"], {

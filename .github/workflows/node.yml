@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-26, macos-15-intel, windows-2025, windows-11-arm]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15-intel, windows-2025, windows-11-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -42,6 +42,18 @@ jobs:
           echo "PKG=$pkg" >> "$GITHUB_ENV"
       - run: npm --prefix nodejs test
       - run: node nodejs/scripts/package-runtime.mjs
+      - name: Cross-compile and verify Apple Silicon addon
+        if: runner.os == 'macOS'
+        run: |
+          cmake -S nodejs -B build-nodejs-arm64 -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=arm64 \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+            -DCMAKE_JS_INC="$PWD/nodejs/node_modules/node-api-headers/include"
+          cmake --build build-nodejs-arm64 --parallel 4 --target avioflow_node
+          export AVIOFLOW_BINDINGS_PATH="$PWD/build-nodejs-arm64/bin/avioflow.node"
+          codesign --verify "$AVIOFLOW_BINDINGS_PATH"
+          nm -gU "$AVIOFLOW_BINDINGS_PATH" | grep ' _napi_register_module_v1$'
+          node nodejs/scripts/package-runtime.mjs arm64
       - uses: actions/upload-artifact@v4
         with:
           name: node-${{ env.PKG }}
