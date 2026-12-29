@@ -93,7 +93,7 @@ set(_ffmpeg_package "ffmpeg-7.1-${_ffmpeg_linkage}-${_ffmpeg_arch}-${_ffmpeg_pla
 set(FFMPEG_URL "${_ffmpeg_release_base}/${_ffmpeg_package}")
 
 if(_ffmpeg_package STREQUAL "ffmpeg-7.1-static-x86_64-linux-gnu.tar.gz")
-    set(FFMPEG_HASH "17a097c5fd1b68fe63dea496238305a44bd49f4b674f4bdde3adcb74acbe2c")
+    set(FFMPEG_HASH "17a097c5fd1b68cefe63dea496238305a44bd49f4b674f4bdde3adcb74acbe2c")
 elseif(_ffmpeg_package STREQUAL "ffmpeg-7.1-static-aarch64-linux-gnu.tar.gz")
     set(FFMPEG_HASH "81e5a0f8afd79592c65b82f548647c02ff799a65a48cee84668c74958371e56d")
 elseif(_ffmpeg_package STREQUAL "ffmpeg-7.1-shared-x86_64-linux-gnu.tar.gz")
