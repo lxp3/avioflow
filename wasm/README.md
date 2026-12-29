@@ -141,7 +141,7 @@ try {
 
 仓库中的 `dist` 包含编译好的引擎。源码构建使用 Emscripten 5.0.0 和 FFmpeg 7.1 WASM 静态库。默认 SDK 路径为项目根目录的 `../ffmpeg-build/outputs/ffmpeg-7.1-wasm`。FFmpeg 构建选项见 [WASM 工作流](../.github/workflows/wasm.yml)。
 
-在项目根目录激活 emsdk 后执行以下命令。
+在项目根目录激活 emsdk 后执行以下命令。`npm run build` 默认使用 Release。Release 和 MinSizeRel 在链接时显式移除 WASM 调试信息。需要调试符号时，可用 CMake 选择 Debug 或 RelWithDebInfo。
 
 ```sh
 npm --prefix wasm run build
