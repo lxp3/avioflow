@@ -135,6 +135,11 @@ def sync_rust() -> None:
         r'^version\s*=\s*"\d+\.\d+\.\d+"\r?$',
         f'version = "{VERSION}"',
     )
+    update_regex(
+        ROOT / "rust" / "Cargo.lock",
+        r'^(name = "avioflow"\n)version = "\d+\.\d+\.\d+"$',
+        rf'\g<1>version = "{VERSION}"',
+    )
     # The install snippet in the crate README quotes a major.minor requirement.
     major_minor = ".".join(VERSION.split(".")[:2])
     update_regex(
