@@ -136,27 +136,38 @@ jobs:
 
       - name: Build macOS C++ ${{ matrix.package-kind }} (${{ matrix.arch }})
         run: |
-          cmake -B build_macos_${{ matrix.package-kind }} \
+          build="build_macos_${{ matrix.package-kind }}"
+          pkg="${{ matrix.pkg-dir }}"
+          sdk="$PWD/$build/_deps/ffmpeg_bin-src/lib"
+          cmake -B "$build" \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+            -DCMAKE_BUILD_RPATH="$sdk" \
             -DBUILD_SHARED_LIBS=${{ matrix.shared-libs }} \
             -DAVIOFLOW_BUILD_TOOLS=ON -DAVIOFLOW_BUILD_EXAMPLES=ON
-          cmake --build build_macos_${{ matrix.package-kind }} --config Release -j "$(sysctl -n hw.logicalcpu)"
-          ctest --test-dir build_macos_${{ matrix.package-kind }} -R '^capture_test$' --output-on-failure --no-tests=error
-          cmake --install build_macos_${{ matrix.package-kind }} --prefix "${{ matrix.pkg-dir }}" --config Release
-          if [ "${{ matrix.package-kind }}" = "shared" ]; then
-            for dylib in "${{ matrix.pkg-dir }}"/lib/*.dylib; do
-              [ -e "$dylib" ] || continue
-              install_name_tool -id "@rpath/$(basename "$dylib")" "$dylib" || true
-            done
-            for target in "${{ matrix.pkg-dir }}"/lib/*.dylib "${{ matrix.pkg-dir }}"/bin/*; do
-              [ -e "$target" ] || continue
-              otool -L "$target" 2>/dev/null | awk '/lib(av|sw).*\.dylib/{print $1}' | while read -r dep; do
-                install_name_tool -change "$dep" "@rpath/$(basename "$dep")" "$target" || true
-              done
+
+          # Fix the downloaded SDK before the linker copies its install names.
+          if [[ "${{ matrix.package-kind }}" == shared ]]; then
+            for lib in "$sdk"/*.dylib; do
+              [[ ! -L "$lib" ]] || continue
+              id=$(otool -D "$lib" | tail -1)
+              args=(-id "@rpath/$(basename "$id")")
+              while read -r dep; do
+                args+=(-change "$dep" "@loader_path/$(basename "$dep")")
+              done < <(otool -L "$lib" | awk 'NR > 2 && $1 ~ /\/lib(av|sw).*\.dylib$/ {print $1}')
+              install_name_tool "${args[@]}" "$lib"
+              codesign --force --sign - "$lib"
             done
           fi
-          tar -czvf "${{ matrix.pkg-dir }}.tar.gz" "${{ matrix.pkg-dir }}"
+          cmake --build "$build" --config Release -j "$(sysctl -n hw.logicalcpu)"
+          ctest --test-dir "$build" -R '^capture_test$' --output-on-failure --no-tests=error
+          cmake --install "$build" --prefix "$pkg" --config Release
+          if [[ "${{ matrix.package-kind }}" == shared ]]; then
+            codesign --force --sign - "$pkg/lib/libavioflow.dylib"
+            codesign --force --sign - "$pkg/bin/avioflow-cli"
+          fi
+          "$pkg/bin/avioflow-cli" probe public/wavs/zh-s16.wav
+          tar -czvf "$pkg.tar.gz" "$pkg"
 
       - uses: actions/upload-artifact@v4
         with:
