@@ -2,7 +2,7 @@
 
 ## 安装
 
-在项目根目录执行 `python -m pip install ./python`。用 `CMAKE_ARGS="-DFFMPEG_ROOT=/path/to/sdk"` 指定 FFmpeg SDK。Linux wheel 默认使用动态库，Windows 和 macOS 默认使用静态库。
+在项目根目录执行 `python -m pip install ./python`。用 `CMAKE_ARGS="-DFFMPEG_ROOT=/path/to/sdk"` 指定 FFmpeg SDK。GitHub Release 提供 Linux 和 Windows 的 x86_64、ARM64 Wheel。Linux Wheel 默认使用动态库，Windows Wheel 默认使用静态库。
 
 ## 交互式帮助
 

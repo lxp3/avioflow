@@ -12,6 +12,10 @@ on:
         type: choice
         options: [linux, all]
         default: linux
+      publish-run-id:
+        description: Publish Linux and Windows wheels from a previous Python tag run
+        type: string
+        required: false
   workflow_call:
     inputs:
       build-python:
@@ -23,11 +27,11 @@ on:
 
 permissions:
   contents: read
-  actions: write
+  actions: read
 
 jobs:
   build-python-linux-x86_64:
-    if: github.event_name == 'push' || inputs.build-python && (inputs.python-target == 'all' || inputs.python-target == 'linux')
+    if: github.event_name == 'push' || !inputs.publish-run-id && inputs.build-python && (inputs.python-target == 'all' || inputs.python-target == 'linux')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -57,7 +61,7 @@ jobs:
           path: ./wheelhouse/*.whl
 
   build-python-linux-arm64:
-    if: github.event_name == 'push' || inputs.build-python && (inputs.python-target == 'all' || inputs.python-target == 'linux')
+    if: github.event_name == 'push' || !inputs.publish-run-id && inputs.build-python && (inputs.python-target == 'all' || inputs.python-target == 'linux')
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
@@ -86,45 +90,10 @@ jobs:
           name: linux-python-wheels-arm64
           path: ./wheelhouse/*.whl
 
-  build-python-macos:
-    if: github.event_name == 'push' || inputs.build-python && inputs.python-target == 'all'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64
-            runner: macos-15-intel
-          - arch: arm64
-            runner: macos-15
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Sync version metadata
-        run: python3 scripts/sync_version.py
-
-      - name: Build wheels
-        uses: pypa/cibuildwheel@v3.4.1
-        with:
-          package-dir: python
-          config-file: python/pyproject.toml
-        env:
-          CIBW_ARCHS_MACOS: ${{ matrix.arch }}
-          CIBW_BUILD: "cp38-* cp39-* cp310-* cp311-* cp312-* cp313-* cp314-*"
-          CIBW_SKIP: "pp*"
-          CIBW_ENVIRONMENT_MACOS: "CMAKE_ARGS=-DBUILD_SHARED_LIBS=OFF MACOSX_DEPLOYMENT_TARGET=12.0"
-          CIBW_TEST_REQUIRES: "numpy pytest"
-          CIBW_TEST_COMMAND: "python -m pytest {project}/python/tests -q"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: macos-python-wheels-${{ matrix.arch }}
-          path: ./wheelhouse/*.whl
-
   # --- Build Python Wheels (Windows, Static) ---
 
   build-python-windows-x86_64:
-    if: github.event_name == 'push' || inputs.build-python && inputs.python-target == 'all'
+    if: github.event_name == 'push' || !inputs.publish-run-id && inputs.build-python && inputs.python-target == 'all'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -152,7 +121,7 @@ jobs:
           path: ./wheelhouse/*.whl
 
   build-python-windows-arm64:
-    if: github.event_name == 'push' || inputs.build-python && inputs.python-target == 'all'
+    if: github.event_name == 'push' || !inputs.publish-run-id && inputs.build-python && inputs.python-target == 'all'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -177,3 +146,73 @@ jobs:
         with:
           name: windows-python-wheels-arm64
           path: ./wheelhouse/*.whl
+
+  publish:
+    needs: [build-python-linux-x86_64, build-python-linux-arm64, build-python-windows-x86_64, build-python-windows-arm64]
+    if: >-
+      always() && !cancelled() &&
+      ((github.event_name == 'push' && github.ref_type == 'tag' &&
+        !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'skipped')) ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish-run-id != ''))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify wheel source
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.publish-run-id || github.run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          tag="v$(cat version.txt)-py"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-py$ ]]
+          git fetch --no-tags origin "refs/tags/$tag"
+          commit=$(git rev-parse 'FETCH_HEAD^{commit}')
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN" |
+            jq -e --arg tag "$tag" --arg commit "$commit" '
+              .event == "push" and .path == ".github/workflows/python.yml" and
+              .head_branch == $tag and .head_sha == $commit'
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.publish-run-id || github.run_id }}
+          pattern: '{linux,windows}-python-wheels-*'
+          path: dist
+      - name: Verify Python versions and platform tags
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          version = Path("version.txt").read_text().strip()
+          for platform, suffix in {
+              "linux-python-wheels-x86_64": "_x86_64",
+              "linux-python-wheels-arm64": "_aarch64",
+              "windows-python-wheels-x86_64": "-win_amd64",
+              "windows-python-wheels-arm64": "-win_arm64",
+          }.items():
+              versions = set()
+              for wheel in (Path("dist") / platform).glob("*.whl"):
+                  name, release, abi, _, target = wheel.stem.split("-")
+                  if (name != "avioflow" or release != version or not wheel.stem.endswith(suffix)
+                          or platform.startswith("linux") and not target.startswith("manylinux")):
+                      raise ValueError(wheel)
+                  with ZipFile(wheel) as archive:
+                      if archive.testzip():
+                          raise ValueError(wheel)
+                  versions.add(abi)
+              first = 9 if suffix == "-win_arm64" else 8
+              if versions != {f"cp3{i}" for i in range(first, 15)}:
+                  raise ValueError((platform, versions))
+              print(platform, sorted(versions))
+          PY
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.source.outputs.tag }}
+          files: dist/*/*.whl
+          fail_on_unmatched_files: true
+          make_latest: false
