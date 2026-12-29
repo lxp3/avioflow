@@ -2,7 +2,7 @@
 
 ```toml
 [dependencies]
-avioflow = "0.9"
+avioflow = "0.10"
 ```
 
 编译依赖 C++17 和 CMake 3.20 以上版本。使用 `AVIOFLOW_CMAKE_ARGS=-DFFMPEG_ROOT=/path/to/sdk` 指定静态 FFmpeg SDK。

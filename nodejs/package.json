@@ -1,6 +1,6 @@
 {
   "name": "avioflow",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Audio decoding, encoding and media processing with Node-API",
   "author": "lxp3",
   "license": "MIT",
@@ -44,12 +44,12 @@
     "build": "cmake-js compile --out ../build-nodejs"
   },
   "optionalDependencies": {
-    "@lxp3/darwin-arm64": "0.9.0",
-    "@lxp3/darwin-x64": "0.9.0",
-    "@lxp3/linux-arm64": "0.9.0",
-    "@lxp3/linux-x64": "0.9.0",
-    "@lxp3/win32-arm64": "0.9.0",
-    "@lxp3/win32-x64": "0.9.0"
+    "@lxp3/darwin-arm64": "0.10.0",
+    "@lxp3/darwin-x64": "0.10.0",
+    "@lxp3/linux-arm64": "0.10.0",
+    "@lxp3/linux-x64": "0.10.0",
+    "@lxp3/win32-arm64": "0.10.0",
+    "@lxp3/win32-x64": "0.10.0"
   },
   "devDependencies": {
     "cmake-js": "^7.3.0",

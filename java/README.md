@@ -4,8 +4,8 @@
 
 ```kotlin
 dependencies {
-    implementation("io.github.lxp3:avioflow:0.9.0")
-    runtimeOnly("io.github.lxp3:avioflow:0.9.0:linux-x86_64")
+    implementation("io.github.lxp3:avioflow:0.10.0")
+    runtimeOnly("io.github.lxp3:avioflow:0.10.0:linux-x86_64")
 }
 ```
 
@@ -15,12 +15,12 @@ Maven
 <dependency>
   <groupId>io.github.lxp3</groupId>
   <artifactId>avioflow</artifactId>
-  <version>0.9.0</version>
+  <version>0.10.0</version>
 </dependency>
 <dependency>
   <groupId>io.github.lxp3</groupId>
   <artifactId>avioflow</artifactId>
-  <version>0.9.0</version>
+  <version>0.10.0</version>
   <classifier>linux-x86_64</classifier>
   <scope>runtime</scope>
 </dependency>
