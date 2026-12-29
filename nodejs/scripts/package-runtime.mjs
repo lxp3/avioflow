@@ -1,7 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,9 +53,13 @@ try {
     }
   }
   delete process.env.AVIOFLOW_BINDINGS_PATH;
-  const av = createRequire(join(stage, "check.cjs"))("avioflow");
-  if (!av.AudioDecoder || !av.capabilities("decoders").pcm_s16le)
-    throw Error("Invalid Node runtime for " + target);
+  // Windows keeps the addon locked until the process that loaded it exits.
+  execFileSync(process.execPath, [
+    "-e",
+    `const av = require("avioflow");
+     if (!av.AudioDecoder || !av.capabilities("decoders").pcm_s16le)
+       throw Error("Invalid Node runtime");`,
+  ], { cwd: stage, stdio: "inherit" });
   await mkdir(dist, { recursive: true });
   // Relative paths also work with Windows tar and drive-letter paths.
   execFileSync("tar", ["-czf", name, "-C", join(stage, "node_modules"), "avioflow", "./@lxp3"], {
