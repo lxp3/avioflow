@@ -105,71 +105,52 @@ jobs:
         include:
           - arch: x86_64
             runner: macos-15-intel
-            shared-libs: "ON"
-            package-kind: shared
-            pkg-dir: avioflow-shared-macos-x64
-            artifact-name: macos-cpp-binaries-shared-x86_64
-          - arch: x86_64
-            runner: macos-15-intel
-            shared-libs: "OFF"
-            package-kind: static
-            pkg-dir: avioflow-static-macos-x64
-            artifact-name: macos-cpp-binaries-static-x86_64
+            suffix: x64
           - arch: aarch64
-            runner: macos-15
-            shared-libs: "ON"
-            package-kind: shared
-            pkg-dir: avioflow-shared-macos-arm64
-            artifact-name: macos-cpp-binaries-shared-aarch64
-          - arch: aarch64
-            runner: macos-15
-            shared-libs: "OFF"
-            package-kind: static
-            pkg-dir: avioflow-static-macos-arm64
-            artifact-name: macos-cpp-binaries-static-aarch64
+            runner: macos-26
+            suffix: arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      - run: python3 scripts/sync_version.py
 
-      - name: Sync version metadata
-        run: python3 scripts/sync_version.py
-
-      - name: Build macOS C++ ${{ matrix.package-kind }} (${{ matrix.arch }})
+      - name: Build and verify both macOS SDKs
+        shell: bash
         run: |
-          build="build_macos_${{ matrix.package-kind }}"
-          pkg="${{ matrix.pkg-dir }}"
-          sdk="$PWD/$build/_deps/ffmpeg_bin-src/lib"
-          cmake -B "$build" \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
-            -DCMAKE_BUILD_RPATH="$sdk" \
-            -DBUILD_SHARED_LIBS=${{ matrix.shared-libs }} \
-            -DAVIOFLOW_BUILD_TOOLS=ON -DAVIOFLOW_BUILD_EXAMPLES=ON
-
-          # Fix the downloaded SDK before the linker copies its install names.
-          if [[ "${{ matrix.package-kind }}" == shared ]]; then
-            for lib in "$sdk"/*.dylib; do
-              [[ ! -L "$lib" ]] || continue
-              id=$(otool -D "$lib" | tail -1)
-              args=(-id "@rpath/$(basename "$id")")
-              while read -r dep; do
-                args+=(-change "$dep" "@loader_path/$(basename "$dep")")
-              done < <(otool -L "$lib" | awk 'NR > 2 && $1 ~ /\/lib(av|sw).*\.dylib$/ {print $1}')
-              install_name_tool "${args[@]}" "$lib"
-              codesign --force --sign - "$lib"
-            done
-          fi
-          cmake --build "$build" --config Release -j "$(sysctl -n hw.logicalcpu)"
-          ctest --test-dir "$build" -R '^capture_test$' --output-on-failure --no-tests=error
-          cmake --install "$build" --prefix "$pkg" --config Release
-          if [[ "${{ matrix.package-kind }}" == shared ]]; then
-            codesign --force --sign - "$pkg/lib/libavioflow.dylib"
-            codesign --force --sign - "$pkg/bin/avioflow-cli"
-          fi
-          "$pkg/bin/avioflow-cli" probe public/wavs/zh-s16.wav
-          tar -czvf "$pkg.tar.gz" "$pkg"
+          set -euo pipefail
+          # The FFmpeg dylibs reference Homebrew. Link both SDKs against
+          # the same self-contained archives shipped with our static SDK.
+          for kind in static shared; do
+            build="build_macos_$kind"
+            pkg="avioflow-$kind-macos-${{ matrix.suffix }}"
+            args=(-DBUILD_SHARED_LIBS=OFF)
+            if [[ "$kind" == shared ]]; then
+              config=$(find "$PWD/build_macos_static/_deps/ffmpeg_bin-src" -name FFmpegConfig.cmake -print -quit)
+              sdk="${config%/lib/cmake/FFmpeg/FFmpegConfig.cmake}"
+              test -f "$sdk/include/libavcodec/avcodec.h"
+              args=(-DBUILD_SHARED_LIBS=ON -DFFMPEG_ROOT="$sdk")
+            fi
+            cmake -B "$build" "${args[@]}" -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+              -DAVIOFLOW_BUILD_TOOLS=ON -DAVIOFLOW_BUILD_EXAMPLES=ON
+            cmake --build "$build" --config Release -j "$(sysctl -n hw.logicalcpu)"
+            ctest --test-dir "$build" -R '^capture_test$' --output-on-failure --no-tests=error
+            cmake --install "$build" --prefix "$pkg" --config Release
+            if [[ "$kind" == shared ]]; then
+              codesign --force --sign - "$pkg/lib/libavioflow.dylib"
+              codesign --force --sign - "$pkg/bin/avioflow-cli"
+              otool -L "$pkg/lib/libavioflow.dylib" | tee dependencies.txt
+              if grep -E '/(usr/local|opt/homebrew|Users/runner)/' dependencies.txt; then exit 1; fi
+            fi
+            "$pkg/bin/avioflow-cli" probe public/wavs/zh-s16.wav
+            tar -czvf "$pkg.tar.gz" "$pkg"
+          done
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact-name }}
-          path: ${{ matrix.pkg-dir }}.tar.gz
+          name: macos-cpp-binaries-static-${{ matrix.arch }}
+          path: avioflow-static-macos-${{ matrix.suffix }}.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-cpp-binaries-shared-${{ matrix.arch }}
+          path: avioflow-shared-macos-${{ matrix.suffix }}.tar.gz
