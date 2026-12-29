@@ -24,7 +24,7 @@ tasks.withType<JavaCompile>().configureEach {
 
 tasks.test {
     useJUnitPlatform()
-    systemProperty("avioflow.test.audio", layout.projectDirectory.file("../public/wavs/TownTheme.mp3").asFile.absolutePath)
+    systemProperty("avioflow.test.audio", layout.projectDirectory.file("../public/wavs/zh-s16.wav").asFile.absolutePath)
     if (nativeLibraryDir != null) {
         val libraryName = System.mapLibraryName("avioflow_jni")
         systemProperty("avioflow.native.path", file(nativeLibraryDir).resolve(libraryName).absolutePath)
@@ -33,6 +33,7 @@ tasks.test {
 
 dependencies {
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
 val nativeJar = tasks.register<Jar>("nativeJar") {

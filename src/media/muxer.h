@@ -17,6 +17,5 @@ struct Muxer {
   bool overwrite;
 };
 void tracks(const char *video, const char *audio, const char *dest,
-            AvfTrackOptions options, const AvfCodecOptions *params,
-            bool transcode = false);
+            AvfTrackOptions options, bool transcode = false);
 } // namespace avf

@@ -75,6 +75,17 @@ const wav = av.saveAudio(null, pcm);
 
 `samples` 按声道交错排列，使用 `samples[frame * channels + channel]` 访问。默认保留解码后的采样类型。可指定 `u8`、`s16`、`s32`、`s64`、`f32`、`f64`。返回的数组独立持有数据，关闭解码器后仍可使用。
 
+### 编码参数
+
+`compressionLevel` 设置压缩等级，`codecOptions` 设置编码器私有选项，键和值均为字符串。省略时使用编码器默认值。可用 `av.capabilities("encoders")` 查询当前构建支持的编码器。
+
+```js
+av.transcodeAudio("/input.wav", "/output.flac", {
+  compressionLevel: 5,
+  codecOptions: { lpc_type: "fixed" },
+});
+```
+
 ## 浏览器采集
 
 在 HTTPS 页面或 localhost 上，由点击事件调用 `AudioCapture.system()`。选择支持音频的标签页、窗口或屏幕并勾选共享音频。可选来源取决于浏览器和操作系统。

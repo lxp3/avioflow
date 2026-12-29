@@ -31,6 +31,17 @@ TrackOptions encode(const val &o) {
   opts.output.layout = AVF_LAYOUT_AUTO;
   opts.overwrite = get<bool>(o, "overwrite");
   opts.bit_rate = get<int>(o, "bitRate");
+  if (!o["compressionLevel"].isUndefined())
+    opts.compression_level = o["compressionLevel"].as<int>();
+  auto options = o["codecOptions"];
+  if (!options.isUndefined()) {
+    auto keys = val::global("Object").call<val>("keys", options);
+    auto count = keys["length"].as<unsigned>();
+    for (unsigned i = 0; i < count; ++i) {
+      auto key = keys[i].as<std::string>();
+      opts.codec_options.emplace(key, options[key].as<std::string>());
+    }
+  }
   if (!o["streamIndex"].isUndefined())
     opts.stream_index = o["streamIndex"].as<int>();
   return opts;

@@ -30,11 +30,17 @@ function options(o = {}) {
     "inputSampleRate",
     "streamIndex",
     "bitRate",
+    "compressionLevel",
   ]) {
     const v = o[key];
     if (v !== undefined && (!Number.isInteger(v) || v < 0 || v > 2147483647))
       throw new RangeError(key);
   }
+  const opts = o.codecOptions;
+  if (opts !== undefined && (
+    !opts || typeof opts !== "object" || Array.isArray(opts) ||
+    Object.values(opts).some((v) => typeof v !== "string")
+  )) throw new TypeError("codecOptions must map names to strings");
   return { ...o, type };
 }
 

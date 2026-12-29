@@ -31,6 +31,8 @@ export interface EncodeOptions extends AudioFormat {
   codec?: string;
   container?: string;
   bitRate?: number;
+  compressionLevel?: number;
+  codecOptions?: Record<string, string>;
   overwrite?: boolean;
 }
 export interface TrackOptions extends EncodeOptions {

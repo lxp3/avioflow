@@ -2,6 +2,9 @@ name: Release Java
 
 on:
   workflow_call:
+  workflow_dispatch:
+  pull_request:
+    paths: ['java/**', 'src/**', 'include/**', 'cmake/**', 'CMakeLists.txt', 'version.txt', '.github/workflows/java.yml']
 
 permissions:
   contents: read
@@ -68,7 +71,6 @@ jobs:
             target_arch: arm64
             skip_tests: '1'
     runs-on: ${{ matrix.runner }}
-    container: ${{ startsWith(matrix.classifier, 'linux-x86_64') && 'quay.io/pypa/manylinux_2_28_x86_64' || startsWith(matrix.classifier, 'linux-aarch64') && 'quay.io/pypa/manylinux_2_28_aarch64' || '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -92,20 +94,17 @@ jobs:
           CLASSIFIER: ${{ matrix.classifier }}
         run: |
           set -euo pipefail
-          cmake -S . -B build-java \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_SHARED_LIBS=OFF \
-            -DAVIOFLOW_ENABLE_PYTHON=OFF \
-            -DAVIOFLOW_ENABLE_NODE_JS=OFF \
-            -DAVIOFLOW_ENABLE_JAVA=ON \
-            -DAVIOFLOW_ENABLE_BINARY=OFF \
-            -DAVIOFLOW_BUILD_TESTS=OFF
-          cmake --build build-java --config Release -j "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
-
           NATIVE_DIR="java/build/native/$CLASSIFIER"
           mkdir -p "$NATIVE_DIR"
-          cp build-java/bin/libavioflow_jni.so "$NATIVE_DIR/" 2>/dev/null || \
-          cp build-java/bin/libavioflow_jni.dylib "$NATIVE_DIR/"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            bash java/build-linux.sh
+            cp build-java-linux/bin/libavioflow_jni.so "$NATIVE_DIR/"
+          else
+            cmake -S . -B build-java -DCMAKE_BUILD_TYPE=Release \
+              -DBUILD_SHARED_LIBS=OFF -DAVIOFLOW_ENABLE_JAVA=ON -DAVIOFLOW_BUILD_TESTS=OFF
+            cmake --build build-java --parallel 4 --target avioflow_jni
+            cp build-java/bin/libavioflow_jni.dylib "$NATIVE_DIR/"
+          fi
 
           GRADLE_TASKS=(test nativeJar)
           if [ "$AVIOFLOW_SKIP_TESTS" = "1" ]; then
@@ -115,10 +114,6 @@ jobs:
             -Pavioflow.nativeClassifier="$CLASSIFIER" \
             -Pavioflow.nativeLibraryDir="$PWD/$NATIVE_DIR" \
             "${GRADLE_TASKS[@]}"
-
-      - name: Check Linux glibc baseline
-        if: startsWith(matrix.classifier, 'linux-')
-        run: scripts/check_glibc_version.sh java/build/native/${{ matrix.classifier }}/*.so
 
       - name: Build native classifier
         if: matrix.os == 'windows'
@@ -136,7 +131,6 @@ jobs:
             -DAVIOFLOW_ENABLE_PYTHON=OFF `
             -DAVIOFLOW_ENABLE_NODE_JS=OFF `
             -DAVIOFLOW_ENABLE_JAVA=ON `
-            -DAVIOFLOW_ENABLE_BINARY=OFF `
             -DAVIOFLOW_BUILD_TESTS=OFF
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

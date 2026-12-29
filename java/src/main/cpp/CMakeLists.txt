@@ -21,11 +21,15 @@ add_library(avioflow_jni SHARED avioflow_jni.cpp)
 target_include_directories(avioflow_jni PRIVATE
     "${AVIOFLOW_JAVA_HOME}/include"
     "${AVIOFLOW_JNI_PLATFORM_INCLUDE}"
-    ${CMAKE_SOURCE_DIR}/avioflow/include
 )
 
 target_link_libraries(avioflow_jni PRIVATE avioflow)
 
 set_target_properties(avioflow_jni PROPERTIES
-    OUTPUT_NAME "avioflow_jni"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_options(avioflow_jni PRIVATE "LINKER:--exclude-libs,ALL")
+endif()

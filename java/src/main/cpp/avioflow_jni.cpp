@@ -1,640 +1,337 @@
-#include "avioflow-cxx-api.h"
-#include "metadata.h"
+#include <avioflow/c_api.h>
 #include <jni.h>
-#include <cmath>
-#include <cstdint>
-#include <exception>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
-using namespace avioflow;
+#define PKG "io/github/lxp3/avioflow/"
+#define JNI(name) Java_io_github_lxp3_avioflow_##name
 
 namespace {
-
-void throw_exception(JNIEnv *env, const char *class_name, const std::string &message) {
-  jclass cls = env->FindClass(class_name);
-  if (cls) {
-    env->ThrowNew(cls, message.c_str());
-    env->DeleteLocalRef(cls);
+void check(int status) {
+  if (status < 0)
+    throw std::runtime_error(avf_last_error());
+}
+template <class F> auto call(JNIEnv *env, F fn) -> decltype(fn()) {
+  try {
+    return fn();
+  } catch (const std::exception &e) {
+    if (!env->ExceptionCheck())
+      env->ThrowNew(env->FindClass(PKG "AvioflowException"), e.what());
+    return decltype(fn())();
   }
 }
-
-void throw_avioflow(JNIEnv *env, const std::exception &error) {
-  throw_exception(env, "io/github/lxp3/avioflow/AvioflowException", error.what());
+template <class T> T required(T value) {
+  if (!value)
+    throw std::invalid_argument("missing JNI value");
+  return value;
 }
-
-std::string jstring_to_string(JNIEnv *env, jstring value) {
-  if (!value) {
-    return {};
+struct Fields {
+  JNIEnv *env;
+  jobject obj;
+  jclass cls;
+  Fields(JNIEnv *e, jobject o)
+      : env(e), obj(required(o)), cls(required(e->GetObjectClass(o))) {}
+  jfieldID field(const char *name, const char *type) const {
+    return required(env->GetFieldID(cls, name, type));
   }
-  const char *chars = env->GetStringUTFChars(value, nullptr);
-  std::string result(chars ? chars : "");
-  env->ReleaseStringUTFChars(value, chars);
-  return result;
-}
-
-jstring optional_string_field(JNIEnv *env, jobject object, const char *field_name) {
-  jclass cls = env->GetObjectClass(object);
-  jfieldID field = env->GetFieldID(cls, field_name, "Ljava/lang/String;");
-  jstring result = field ? static_cast<jstring>(env->GetObjectField(object, field)) : nullptr;
+  int integer(const char *name) const {
+    return env->GetIntField(obj, field(name, "I"));
+  }
+  jlong number(const char *name) const {
+    return env->GetLongField(obj, field(name, "J"));
+  }
+  jobject object(const char *name, const char *type) const {
+    return required(env->GetObjectField(obj, field(name, type)));
+  }
+};
+struct Bytes {
+  JNIEnv *env;
+  jbyteArray array;
+  size_t size;
+  jbyte *ptr;
+  Bytes(JNIEnv *e, jobject a)
+      : env(e), array(static_cast<jbyteArray>(required(a))),
+        size(e->GetArrayLength(array)),
+        ptr(size ? required(e->GetByteArrayElements(array, nullptr))
+                 : nullptr) {}
+  Bytes(const Bytes &) = delete;
+  ~Bytes() {
+    if (ptr)
+      env->ReleaseByteArrayElements(array, ptr, JNI_ABORT);
+  }
+  const uint8_t *data() const { return reinterpret_cast<const uint8_t *>(ptr); }
+};
+std::string text(JNIEnv *env, jobject value) {
+  auto cls = required(env->FindClass("java/lang/String"));
+  auto method =
+      required(env->GetMethodID(cls, "getBytes", "(Ljava/lang/String;)[B"));
+  auto charset = required(env->NewStringUTF("UTF-8"));
+  auto raw = env->CallObjectMethod(required(value), method, charset);
+  if (env->ExceptionCheck())
+    throw std::runtime_error("UTF-8 conversion failed");
+  std::string result;
+  {
+    Bytes b(env, raw);
+    if (b.size)
+      result.assign(reinterpret_cast<char *>(b.ptr), b.size);
+  }
+  env->DeleteLocalRef(raw);
   env->DeleteLocalRef(cls);
+  env->DeleteLocalRef(charset);
+  if (result.find('\0') != std::string::npos)
+    throw std::invalid_argument("embedded NUL");
   return result;
 }
-
-jobject object_field(JNIEnv *env, jobject object, const char *field_name, const char *signature) {
-  jclass cls = env->GetObjectClass(object);
-  jfieldID field = env->GetFieldID(cls, field_name, signature);
-  jobject result = field ? env->GetObjectField(object, field) : nullptr;
-  env->DeleteLocalRef(cls);
-  return result;
+AvfAudioFormat format(JNIEnv *env, jobject obj) {
+  Fields f(env, obj);
+  auto m = required(env->GetMethodID(f.cls, "type", "()I"));
+  int type = env->CallIntMethod(obj, m);
+  if (env->ExceptionCheck())
+    throw std::runtime_error("invalid dtype");
+  return {type, AVF_LAYOUT_INTERLEAVED, f.integer("sampleRate"),
+          f.integer("channels"),
+          static_cast<uint64_t>(f.number("channelMask"))};
 }
-
-bool boolean_field(JNIEnv *env, jobject object, const char *field_name, bool default_value) {
-  jclass cls = env->GetObjectClass(object);
-  jfieldID field = env->GetFieldID(cls, field_name, "Z");
-  bool result = field ? env->GetBooleanField(object, field) == JNI_TRUE : default_value;
-  env->DeleteLocalRef(cls);
-  return result;
+struct PCM {
+  Fields fields;
+  Bytes bytes;
+  AvfAudioView view{};
+  PCM(JNIEnv *env, jobject a)
+      : fields(env, a), bytes(env, fields.object("data", "[B")) {
+    view.format = format(env, fields.object("format", "L" PKG "AudioFormat;"));
+    view.frames = fields.integer("frames");
+    view.planes[0] = bytes.data();
+    view.plane_bytes[0] = bytes.size;
+  }
+};
+jbyteArray array(JNIEnv *env, const uint8_t *p, size_t n) {
+  if (n > INT32_MAX)
+    throw std::length_error("Java array too large");
+  auto a = required(env->NewByteArray(static_cast<jsize>(n)));
+  if (n)
+    env->SetByteArrayRegion(a, 0, static_cast<jsize>(n),
+                            reinterpret_cast<const jbyte *>(p));
+  return a;
 }
-
-// Reads a primitive int field, as opposed to a boxed java.lang.Integer.
-int int_field(JNIEnv *env, jobject object, const char *field_name) {
-  jclass cls = env->GetObjectClass(object);
-  jfieldID field = env->GetFieldID(cls, field_name, "I");
-  int result = field ? env->GetIntField(object, field) : 0;
-  env->DeleteLocalRef(cls);
-  return result;
+template <class... Args>
+jobject construct(JNIEnv *env, const char *name, const char *sig,
+                  Args... args) {
+  auto cls = required(env->FindClass(name));
+  auto ctor = required(env->GetMethodID(cls, "<init>", sig));
+  return required(env->NewObject(cls, ctor, args...));
 }
-
-int integer_value(JNIEnv *env, jobject value) {
-  jclass cls = env->FindClass("java/lang/Integer");
-  jmethodID method = env->GetMethodID(cls, "intValue", "()I");
-  int result = env->CallIntMethod(value, method);
-  env->DeleteLocalRef(cls);
-  return result;
-}
-
-int64_t long_value(JNIEnv *env, jobject value) {
-  jclass cls = env->FindClass("java/lang/Long");
-  jmethodID method = env->GetMethodID(cls, "longValue", "()J");
-  int64_t result = env->CallLongMethod(value, method);
-  env->DeleteLocalRef(cls);
-  return result;
-}
-
-AudioStreamOptions to_stream_options(JNIEnv *env, jobject options) {
-  AudioStreamOptions result;
-  if (!options) {
-    return result;
-  }
-
-  jobject output_sample_rate = object_field(env, options, "outputSampleRate", "Ljava/lang/Integer;");
-  if (output_sample_rate) {
-    result.output_sample_rate = integer_value(env, output_sample_rate);
-    env->DeleteLocalRef(output_sample_rate);
-  }
-
-  jobject output_num_channels = object_field(env, options, "outputNumChannels", "Ljava/lang/Integer;");
-  if (output_num_channels) {
-    result.output_num_channels = integer_value(env, output_num_channels);
-    env->DeleteLocalRef(output_num_channels);
-  }
-
-  jobject input_sample_rate = object_field(env, options, "inputSampleRate", "Ljava/lang/Integer;");
-  if (input_sample_rate) {
-    result.input_sample_rate = integer_value(env, input_sample_rate);
-    env->DeleteLocalRef(input_sample_rate);
-  }
-
-  jobject input_channels = object_field(env, options, "inputChannels", "Ljava/lang/Integer;");
-  if (input_channels) {
-    result.input_channels = integer_value(env, input_channels);
-    env->DeleteLocalRef(input_channels);
-  }
-
-  jstring input_format = optional_string_field(env, options, "inputFormat");
-  if (input_format) {
-    result.input_format = jstring_to_string(env, input_format);
-    env->DeleteLocalRef(input_format);
-  }
-
-  jobject audio_stream_index = object_field(env, options, "audioStreamIndex", "Ljava/lang/Integer;");
-  if (audio_stream_index) {
-    result.audio_stream_index = integer_value(env, audio_stream_index);
-    env->DeleteLocalRef(audio_stream_index);
-  }
-
-  return result;
-}
-
-AudioResampleOptions to_resample_options(JNIEnv *env, jobject options) {
-  AudioResampleOptions result;
-  if (!options) {
-    return result;
-  }
-
-  // Both rates are primitive ints on the Java side, so they are always present;
-  // the C++ constructor rejects non-positive values.
-  result.input_sample_rate = int_field(env, options, "inputSampleRate");
-  result.output_sample_rate = int_field(env, options, "outputSampleRate");
-
-  jobject output_num_channels = object_field(env, options, "outputNumChannels", "Ljava/lang/Integer;");
-  if (output_num_channels) {
-    result.output_num_channels = integer_value(env, output_num_channels);
-    env->DeleteLocalRef(output_num_channels);
-  }
-
-  return result;
-}
-
-AudioWriteOptions to_write_options(JNIEnv *env, jobject options) {
-  AudioWriteOptions result;
-  if (!options) {
-    return result;
-  }
-
-  jstring codec_name = optional_string_field(env, options, "codecName");
-  if (codec_name) {
-    result.codec_name = jstring_to_string(env, codec_name);
-    env->DeleteLocalRef(codec_name);
-  }
-
-  jstring container_format = optional_string_field(env, options, "containerFormat");
-  if (container_format) {
-    result.container_format = jstring_to_string(env, container_format);
-    env->DeleteLocalRef(container_format);
-  }
-
-  jobject sample_rate = object_field(env, options, "sampleRate", "Ljava/lang/Integer;");
-  if (sample_rate) {
-    result.sample_rate = integer_value(env, sample_rate);
-    env->DeleteLocalRef(sample_rate);
-  }
-
-  jobject num_channels = object_field(env, options, "numChannels", "Ljava/lang/Integer;");
-  if (num_channels) {
-    result.num_channels = integer_value(env, num_channels);
-    env->DeleteLocalRef(num_channels);
-  }
-
-  jobject bit_rate = object_field(env, options, "bitRate", "Ljava/lang/Long;");
-  if (bit_rate) {
-    result.bit_rate = long_value(env, bit_rate);
-    env->DeleteLocalRef(bit_rate);
-  }
-
-  jstring sample_format = optional_string_field(env, options, "sampleFormat");
-  if (sample_format) {
-    result.sample_format = jstring_to_string(env, sample_format);
-    env->DeleteLocalRef(sample_format);
-  }
-
-  result.overwrite = boolean_field(env, options, "overwrite", true);
-  return result;
-}
-
-jobject to_metadata(JNIEnv *env, const Metadata &metadata) {
-  jclass cls = env->FindClass("io/github/lxp3/avioflow/Metadata");
-  jmethodID constructor = env->GetMethodID(
-      cls,
-      "<init>",
-      "(DJIILjava/lang/String;Ljava/lang/String;JLjava/lang/String;)V");
-  jstring sample_format = env->NewStringUTF(metadata.sample_format.c_str());
-  jstring codec = env->NewStringUTF(metadata.codec.c_str());
-  jstring container = env->NewStringUTF(metadata.container.c_str());
-  jobject result = env->NewObject(
-      cls,
-      constructor,
-      metadata.duration,
-      static_cast<jlong>(metadata.num_samples),
-      metadata.sample_rate,
-      metadata.num_channels,
-      sample_format,
-      codec,
-      static_cast<jlong>(metadata.bit_rate),
-      container);
-  env->DeleteLocalRef(sample_format);
-  env->DeleteLocalRef(codec);
-  env->DeleteLocalRef(container);
-  env->DeleteLocalRef(cls);
-  return result;
-}
-
-jobjectArray to_stream_array(JNIEnv *env, const std::vector<StreamInfo> &streams) {
-  jclass cls = env->FindClass("io/github/lxp3/avioflow/StreamInfo");
-  jmethodID constructor = env->GetMethodID(
-      cls, "<init>",
-      "(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;IIJDZ)V");
-  jobjectArray result = env->NewObjectArray(
-      static_cast<jsize>(streams.size()), cls, nullptr);
-  for (jsize i = 0; i < static_cast<jsize>(streams.size()); ++i) {
-    const StreamInfo &s = streams[static_cast<size_t>(i)];
-    jstring media_type = env->NewStringUTF(s.media_type.c_str());
-    jstring codec = env->NewStringUTF(s.codec.c_str());
-    jstring language = env->NewStringUTF(s.language.c_str());
-    jobject value = env->NewObject(
-        cls, constructor, s.index, media_type, codec, language, s.sample_rate,
-        s.num_channels, static_cast<jlong>(s.bit_rate), s.duration,
-        s.is_default ? JNI_TRUE : JNI_FALSE);
-    env->SetObjectArrayElement(result, i, value);
-    env->DeleteLocalRef(value);
-    env->DeleteLocalRef(language);
-    env->DeleteLocalRef(codec);
-    env->DeleteLocalRef(media_type);
-  }
-  env->DeleteLocalRef(cls);
-  return result;
-}
-
-jobjectArray to_string_array(JNIEnv *env, const std::vector<std::string> &values) {
-  jclass string_cls = env->FindClass("java/lang/String");
-  auto result = env->NewObjectArray(static_cast<jsize>(values.size()), string_cls, nullptr);
-  for (jsize i = 0; i < static_cast<jsize>(values.size()); ++i) {
-    jstring value = env->NewStringUTF(values[static_cast<size_t>(i)].c_str());
-    env->SetObjectArrayElement(result, i, value);
-    env->DeleteLocalRef(value);
-  }
-  env->DeleteLocalRef(string_cls);
-  return result;
-}
-
-jobjectArray to_float_2d_array(JNIEnv *env, const std::vector<std::vector<float>> &samples) {
-  jclass float_array_cls = env->FindClass("[F");
-  auto result = env->NewObjectArray(static_cast<jsize>(samples.size()), float_array_cls, nullptr);
-  for (jsize channel = 0; channel < static_cast<jsize>(samples.size()); ++channel) {
-    const auto &channel_samples = samples[static_cast<size_t>(channel)];
-    jfloatArray row = env->NewFloatArray(static_cast<jsize>(channel_samples.size()));
-    if (!channel_samples.empty()) {
-      env->SetFloatArrayRegion(
-          row,
-          0,
-          static_cast<jsize>(channel_samples.size()),
-          channel_samples.data());
-    }
-    env->SetObjectArrayElement(result, channel, row);
-    env->DeleteLocalRef(row);
-  }
-  env->DeleteLocalRef(float_array_cls);
-  return result;
-}
-
-jobjectArray to_float_2d_array(JNIEnv *env, const FrameData &frame) {
-  if (!frame) {
+jobject audio(JNIEnv *env, AvfAudioBuffer *b) {
+  if (!b)
     return nullptr;
+  std::unique_ptr<AvfAudioBuffer, decltype(&avf_audio_free)> owner(
+      b, avf_audio_free);
+  auto &v = *avf_audio_view(b);
+  auto f = v.format;
+  auto fmt =
+      construct(env, PKG "AudioFormat", "(IIIJ)V", f.dtype, f.sample_rate,
+                f.channels, static_cast<jlong>(f.channel_mask));
+  return construct(env, PKG "Audio", "([BL" PKG "AudioFormat;)V",
+                   array(env, v.planes[0], v.plane_bytes[0]), fmt);
+}
+jobject metadata(JNIEnv *env, AvfMediaInfo *p) {
+  std::unique_ptr<AvfMediaInfo, decltype(&avf_media_free)> owner(
+      p, avf_media_free);
+  size_t n = avf_media_count(p);
+  auto streams = required(
+      env->NewObjectArray(static_cast<jsize>(n),
+                          required(env->FindClass(PKG "StreamInfo")), nullptr));
+  for (size_t i = 0; i < n; ++i) {
+    if (env->PushLocalFrame(12) < 0)
+      throw std::bad_alloc();
+    auto &s = *avf_media_stream(p, i);
+    auto str = [&](const char *s) {
+      return required(env->NewStringUTF(s ? s : ""));
+    };
+    auto item = construct(
+        env, PKG "StreamInfo",
+        "(IZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;IIJD)V",
+        s.index, s.is_default, str(s.media_type), str(s.codec), str(s.language),
+        s.sample_rate, s.channels, static_cast<jlong>(s.bit_rate), s.duration);
+    env->SetObjectArrayElement(streams, static_cast<jsize>(i), item);
+    env->PopLocalFrame(nullptr);
   }
-  jclass float_array_cls = env->FindClass("[F");
-  jobjectArray result = env->NewObjectArray(frame.num_channels, float_array_cls, nullptr);
-  for (int channel = 0; channel < frame.num_channels; ++channel) {
-    jfloatArray row = env->NewFloatArray(frame.num_samples);
-    env->SetFloatArrayRegion(row, 0, frame.num_samples, frame.data[channel]);
-    env->SetObjectArrayElement(result, channel, row);
-    env->DeleteLocalRef(row);
-  }
-  env->DeleteLocalRef(float_array_cls);
-  return result;
+  return construct(env, PKG "Metadata",
+                   "(Ljava/lang/String;D[L" PKG "StreamInfo;)V",
+                   env->NewStringUTF(avf_media_container(p)),
+                   avf_media_duration(p), streams);
 }
-
-jobjectArray to_device_array(JNIEnv *env, const std::vector<DeviceInfo> &devices) {
-  jclass cls = env->FindClass("io/github/lxp3/avioflow/DeviceInfo");
-  jmethodID constructor = env->GetMethodID(
-      cls, "<init>", "(Ljava/lang/String;Ljava/lang/String;Z)V");
-  jobjectArray result = env->NewObjectArray(
-      static_cast<jsize>(devices.size()), cls, nullptr);
-  for (jsize i = 0; i < static_cast<jsize>(devices.size()); ++i) {
-    const DeviceInfo &device = devices[static_cast<size_t>(i)];
-    jstring name = env->NewStringUTF(device.name.c_str());
-    jstring description = env->NewStringUTF(device.description.c_str());
-    jobject value = env->NewObject(cls, constructor, name, description,
-                                   device.is_output ? JNI_TRUE : JNI_FALSE);
-    env->SetObjectArrayElement(result, i, value);
-    env->DeleteLocalRef(value);
-    env->DeleteLocalRef(description);
-    env->DeleteLocalRef(name);
-  }
-  env->DeleteLocalRef(cls);
-  return result;
-}
-
-std::vector<std::vector<float>> from_float_2d_array(JNIEnv *env, jobjectArray samples) {
-  std::vector<std::vector<float>> result;
-  if (!samples) {
-    return result;
-  }
-
-  jsize channels = env->GetArrayLength(samples);
-  result.reserve(static_cast<size_t>(channels));
-  for (jsize channel = 0; channel < channels; ++channel) {
-    auto row = static_cast<jfloatArray>(env->GetObjectArrayElement(samples, channel));
-    if (!row) {
-      result.emplace_back();
-      continue;
-    }
-    jsize size = env->GetArrayLength(row);
-    std::vector<float> channel_samples(static_cast<size_t>(size));
-    if (size > 0) {
-      env->GetFloatArrayRegion(row, 0, size, channel_samples.data());
-    }
-    result.emplace_back(std::move(channel_samples));
-    env->DeleteLocalRef(row);
-  }
-  return result;
-}
-
-AudioDecoder *decoder_from_handle(jlong handle) {
-  return reinterpret_cast<AudioDecoder *>(static_cast<intptr_t>(handle));
-}
-
-AudioEncoder *encoder_from_handle(jlong handle) {
-  return reinterpret_cast<AudioEncoder *>(static_cast<intptr_t>(handle));
-}
-
-AudioResampler *resampler_from_handle(jlong handle) {
-  return reinterpret_cast<AudioResampler *>(static_cast<intptr_t>(handle));
-}
-
 } // namespace
 
-extern "C" JNIEXPORT void JNICALL
-Java_io_github_lxp3_avioflow_Avioflow_nativeSetLogLevel(JNIEnv *env, jclass, jstring level) {
-  try {
-    std::string value = jstring_to_string(env, level);
-    avioflow_set_log_level(value.empty() ? nullptr : value.c_str());
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-  }
+extern "C" {
+JNIEXPORT jobject JNICALL JNI(Avioflow_probe)(JNIEnv *env, jclass,
+                                              jstring path) {
+  return call(env, [&] {
+    AvfMediaInfo *p = nullptr;
+    check(avf_probe(text(env, path).c_str(), &p));
+    return metadata(env, p);
+  });
 }
-
-extern "C" JNIEXPORT jobjectArray JNICALL
-Java_io_github_lxp3_avioflow_Avioflow_nativeGetSupportedDecoders(JNIEnv *env, jclass) {
-  try {
-    return to_string_array(env, get_supported_decoders());
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-    return nullptr;
-  }
+JNIEXPORT jlong JNICALL JNI(AudioDecoder_open)(JNIEnv *env, jclass,
+                                               jstring path, jbyteArray data,
+                                               jobject opts) {
+  return call(env, [&] {
+    Fields f(env, opts);
+    AvfDecodeOptions o = AVF_DECODE_OPTIONS_INIT;
+    o.output = format(env, f.object("output", "L" PKG "AudioFormat;"));
+    auto input = text(env, f.object("inputFormat", "Ljava/lang/String;"));
+    o.input_format = input.empty() ? nullptr : input.c_str();
+    o.input_sample_rate = f.integer("inputSampleRate");
+    o.input_channels = f.integer("inputChannels");
+    o.stream_index = f.integer("streamIndex");
+    o.select_stream = o.stream_index != -1;
+    AvfDecoder *d = nullptr;
+    if (path)
+      check(avf_decoder_open(text(env, path).c_str(), &o, &d));
+    else if (data) {
+      Bytes b(env, data);
+      check(avf_decoder_memory(b.data(), b.size, 0, &o, &d));
+    } else
+      check(avf_decoder_stream(&o, &d));
+    return reinterpret_cast<jlong>(d);
+  });
 }
-
-extern "C" JNIEXPORT jobjectArray JNICALL
-Java_io_github_lxp3_avioflow_Avioflow_nativeGetSupportedEncoders(JNIEnv *env, jclass) {
-  try {
-    return to_string_array(env, get_supported_encoders());
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-    return nullptr;
-  }
+JNIEXPORT void JNICALL JNI(AudioDecoder_push)(JNIEnv *env, jclass, jlong h,
+                                              jbyteArray data) {
+  call(env, [&] {
+    auto d = reinterpret_cast<AvfDecoder *>(h);
+    if (data) {
+      Bytes b(env, data);
+      check(avf_decoder_feed(d, b.data(), b.size));
+    } else
+      check(avf_decoder_finish_input(d));
+  });
 }
-
-extern "C" JNIEXPORT jobjectArray JNICALL
-Java_io_github_lxp3_avioflow_Avioflow_nativeGetSupportedInputFormats(JNIEnv *env, jclass) {
-  try {
-    return to_string_array(env, get_supported_input_formats());
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-    return nullptr;
-  }
+JNIEXPORT void JNICALL JNI(AudioDecoder_position)(JNIEnv *env, jclass, jlong h,
+                                                  jdouble t) {
+  call(env,
+       [&] { check(avf_decoder_seek(reinterpret_cast<AvfDecoder *>(h), t)); });
 }
-
-extern "C" JNIEXPORT jobjectArray JNICALL
-Java_io_github_lxp3_avioflow_Avioflow_nativeGetSupportedOutputFormats(JNIEnv *env, jclass) {
-  try {
-    return to_string_array(env, get_supported_output_formats());
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-    return nullptr;
-  }
+JNIEXPORT jobject JNICALL JNI(AudioDecoder_metadata)(JNIEnv *env, jclass,
+                                                     jlong h) {
+  return call(env, [&] {
+    AvfMediaInfo *p = nullptr;
+    check(avf_decoder_info(reinterpret_cast<AvfDecoder *>(h), &p));
+    return metadata(env, p);
+  });
 }
-
-extern "C" JNIEXPORT jobjectArray JNICALL
-Java_io_github_lxp3_avioflow_Avioflow_nativeListAudioDevices(JNIEnv *env, jclass) {
-  try {
-    return to_device_array(env, DeviceManager::list_audio_devices());
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-    return nullptr;
-  }
-}
-
-extern "C" JNIEXPORT jlong JNICALL
-Java_io_github_lxp3_avioflow_AudioDecoder_nativeCreate(JNIEnv *env, jclass, jobject options) {
-  try {
-    return reinterpret_cast<jlong>(new AudioDecoder(to_stream_options(env, options)));
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-    return 0;
-  }
-}
-
-extern "C" JNIEXPORT jobject JNICALL
-Java_io_github_lxp3_avioflow_AudioDecoder_nativeLoadFile(JNIEnv *env, jclass, jlong handle, jstring path) {
-  try {
-    Metadata metadata = decoder_from_handle(handle)->load_file(jstring_to_string(env, path));
-    return to_metadata(env, metadata);
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-    return nullptr;
-  }
-}
-
-extern "C" JNIEXPORT jobject JNICALL
-Java_io_github_lxp3_avioflow_AudioDecoder_nativeLoadBuffer(JNIEnv *env, jclass, jlong handle, jbyteArray data) {
-  try {
-    jsize size = env->GetArrayLength(data);
-    std::vector<uint8_t> bytes(static_cast<size_t>(size));
-    if (size > 0) {
-      env->GetByteArrayRegion(data, 0, size, reinterpret_cast<jbyte *>(bytes.data()));
+JNIEXPORT jobject JNICALL JNI(AudioDecoder_decode)(JNIEnv *env, jclass, jlong h,
+                                                   jboolean all, jdouble stop) {
+  return call(env, [&]() -> jobject {
+    auto d = reinterpret_cast<AvfDecoder *>(h);
+    AvfAudioBuffer *b = nullptr;
+    int status =
+        all ? avf_decoder_read_all(d, stop, &b) : avf_decoder_read(d, &b);
+    if (status == AVF_NEED_INPUT) {
+      env->ThrowNew(env->FindClass(PKG "AudioDecoder$NeedInputException"),
+                    "decoder needs input");
+      return nullptr;
     }
-    Metadata metadata = decoder_from_handle(handle)->load_buffer(bytes.data(), bytes.size());
-    return to_metadata(env, metadata);
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-    return nullptr;
-  }
+    check(status);
+    return audio(env, b);
+  });
 }
-
-extern "C" JNIEXPORT void JNICALL
-Java_io_github_lxp3_avioflow_AudioDecoder_nativeFeed(JNIEnv *env, jclass, jlong handle, jbyteArray data) {
-  try {
-    jsize size = env->GetArrayLength(data);
-    std::vector<uint8_t> bytes(static_cast<size_t>(size));
-    if (size > 0) {
-      env->GetByteArrayRegion(data, 0, size, reinterpret_cast<jbyte *>(bytes.data()));
+JNIEXPORT void JNICALL JNI(AudioDecoder_free)(JNIEnv *, jobject, jlong h) {
+  avf_decoder_free(reinterpret_cast<AvfDecoder *>(h));
+}
+JNIEXPORT jlong JNICALL JNI(AudioEncoder_open)(JNIEnv *env, jclass,
+                                               jstring path, jobject opts,
+                                               jobjectArray pairs) {
+  return call(env, [&] {
+    Fields f(env, opts);
+    AvfEncodeOptions o = AVF_ENCODE_OPTIONS_INIT;
+    o.output = format(env, f.object("output", "L" PKG "AudioFormat;"));
+    o.output.layout = AVF_LAYOUT_AUTO;
+    auto codec = text(env, f.object("codec", "Ljava/lang/String;"));
+    auto container = text(env, f.object("container", "Ljava/lang/String;"));
+    o.codec = codec.empty() ? nullptr : codec.c_str();
+    o.container = container.empty() ? nullptr : container.c_str();
+    o.overwrite = env->GetBooleanField(opts, f.field("overwrite", "Z"));
+    o.bit_rate = f.number("bitRate");
+    o.compression_level = f.integer("compressionLevel");
+    std::vector<std::string> strings(env->GetArrayLength(required(pairs)));
+    for (size_t i = 0; i < strings.size(); i++) {
+      auto item = env->GetObjectArrayElement(pairs, static_cast<jsize>(i));
+      strings[i] = text(env, item);
+      env->DeleteLocalRef(item);
     }
-    decoder_from_handle(handle)->feed(bytes.data(), bytes.size());
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-  }
+    std::vector<AvfCodecOption> items;
+    for (size_t i = 1; i < strings.size(); i += 2)
+      items.push_back({strings[i - 1].c_str(), strings[i].c_str()});
+    o.codec_options = items.data();
+    o.codec_option_count = items.size();
+    AvfEncoder *p = nullptr;
+    check(avf_encoder_open(path ? text(env, path).c_str() : nullptr, &o, &p));
+    return reinterpret_cast<jlong>(p);
+  });
 }
-
-extern "C" JNIEXPORT void JNICALL
-Java_io_github_lxp3_avioflow_AudioDecoder_nativeFlush(JNIEnv *env, jclass, jlong handle) {
-  try {
-    decoder_from_handle(handle)->flush();
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-  }
+JNIEXPORT void JNICALL JNI(AudioEncoder_encode)(JNIEnv *env, jclass, jlong h,
+                                                jobject a) {
+  call(env, [&] {
+    PCM v(env, a);
+    check(avf_encoder_write(reinterpret_cast<AvfEncoder *>(h), &v.view));
+  });
 }
-
-extern "C" JNIEXPORT jobjectArray JNICALL
-Java_io_github_lxp3_avioflow_AudioDecoder_nativeGetSamples(JNIEnv *env, jclass, jlong handle,
-                                                            jdouble start_seconds,
-                                                            jdouble stop_seconds) {
-  try {
-    std::optional<double> stop = std::isnan(stop_seconds)
-        ? std::nullopt
-        : std::optional<double>(stop_seconds);
-    return to_float_2d_array(env, decoder_from_handle(handle)->get_samples(start_seconds, stop));
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-    return nullptr;
-  }
+JNIEXPORT void JNICALL JNI(AudioEncoder_flush)(JNIEnv *env, jclass, jlong h) {
+  call(env,
+       [&] { check(avf_encoder_finish(reinterpret_cast<AvfEncoder *>(h))); });
 }
-
-extern "C" JNIEXPORT jobjectArray JNICALL
-Java_io_github_lxp3_avioflow_AudioDecoder_nativeGetFrame(JNIEnv *env, jclass, jlong handle) {
-  try {
-    return to_float_2d_array(env, decoder_from_handle(handle)->get_frame());
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-    return nullptr;
-  }
+JNIEXPORT jbyteArray JNICALL JNI(AudioEncoder_output)(JNIEnv *env, jclass,
+                                                      jlong h) {
+  return call(env, [&] {
+    size_t n = 0;
+    auto p = avf_encoder_bytes(reinterpret_cast<AvfEncoder *>(h), &n);
+    if (!p)
+      throw std::logic_error("finish memory encoder first");
+    return array(env, p, n);
+  });
 }
-
-extern "C" JNIEXPORT jobject JNICALL
-Java_io_github_lxp3_avioflow_AudioDecoder_nativeGetMetadata(JNIEnv *env, jclass, jlong handle) {
-  try {
-    return to_metadata(env, decoder_from_handle(handle)->get_metadata());
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-    return nullptr;
-  }
+JNIEXPORT void JNICALL JNI(AudioEncoder_free)(JNIEnv *, jobject, jlong h) {
+  avf_encoder_free(reinterpret_cast<AvfEncoder *>(h));
 }
-
-extern "C" JNIEXPORT jobjectArray JNICALL
-Java_io_github_lxp3_avioflow_AudioDecoder_nativeGetStreams(JNIEnv *env, jclass, jlong handle) {
-  try {
-    return to_stream_array(env, decoder_from_handle(handle)->get_streams());
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-    return nullptr;
-  }
+JNIEXPORT jlong JNICALL JNI(AudioConverter_open)(JNIEnv *env, jclass,
+                                                 jobject target) {
+  return call(env, [&] {
+    AvfConverter *p = nullptr;
+    check(avf_converter_new(format(env, target), &p));
+    return reinterpret_cast<jlong>(p);
+  });
 }
-
-extern "C" JNIEXPORT jboolean JNICALL
-Java_io_github_lxp3_avioflow_AudioDecoder_nativeIsFinished(JNIEnv *env, jclass, jlong handle) {
-  try {
-    return decoder_from_handle(handle)->is_finished() ? JNI_TRUE : JNI_FALSE;
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-    return JNI_FALSE;
-  }
+JNIEXPORT jobject JNICALL JNI(AudioConverter_convert)(JNIEnv *env, jclass,
+                                                      jlong h, jobject a) {
+  return call(env, [&] {
+    PCM v(env, a);
+    AvfAudioBuffer *b = nullptr;
+    check(avf_converter_process(reinterpret_cast<AvfConverter *>(h), &v.view,
+                                &b));
+    return audio(env, b);
+  });
 }
-
-extern "C" JNIEXPORT void JNICALL
-Java_io_github_lxp3_avioflow_AudioDecoder_nativeDestroy(JNIEnv *, jclass, jlong handle) {
-  delete decoder_from_handle(handle);
+JNIEXPORT jobject JNICALL JNI(AudioConverter_flush)(JNIEnv *env, jclass,
+                                                    jlong h) {
+  return call(env, [&] {
+    AvfAudioBuffer *b = nullptr;
+    check(avf_converter_finish(reinterpret_cast<AvfConverter *>(h), &b));
+    return audio(env, b);
+  });
 }
-
-extern "C" JNIEXPORT jlong JNICALL
-Java_io_github_lxp3_avioflow_AudioEncoder_nativeCreate(JNIEnv *env, jclass, jobject options) {
-  try {
-    return reinterpret_cast<jlong>(new AudioEncoder(to_write_options(env, options)));
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-    return 0;
-  }
+JNIEXPORT void JNICALL JNI(AudioConverter_free)(JNIEnv *, jobject, jlong h) {
+  avf_converter_free(reinterpret_cast<AvfConverter *>(h));
 }
-
-extern "C" JNIEXPORT void JNICALL
-Java_io_github_lxp3_avioflow_AudioEncoder_nativeSave(JNIEnv *env, jclass, jlong handle, jstring path, jobjectArray samples) {
-  try {
-    encoder_from_handle(handle)->save(jstring_to_string(env, path), from_float_2d_array(env, samples));
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-  }
+JNIEXPORT jobject JNICALL JNI(Avioflow_convertAudio)(JNIEnv *env, jclass,
+                                                     jobject a,
+                                                     jobject target) {
+  return call(env, [&] {
+    PCM v(env, a);
+    AvfAudioBuffer *b = nullptr;
+    check(avf_convert_audio(&v.view, format(env, target), &b));
+    return audio(env, b);
+  });
 }
-
-extern "C" JNIEXPORT void JNICALL
-Java_io_github_lxp3_avioflow_AudioEncoder_nativeDestroy(JNIEnv *, jclass, jlong handle) {
-  delete encoder_from_handle(handle);
-}
-
-// --- AudioResampler ---
-
-extern "C" JNIEXPORT jlong JNICALL
-Java_io_github_lxp3_avioflow_AudioResampler_nativeCreate(JNIEnv *env, jclass, jobject options) {
-  try {
-    return reinterpret_cast<jlong>(new AudioResampler(to_resample_options(env, options)));
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-    return 0;
-  }
-}
-
-extern "C" JNIEXPORT jobjectArray JNICALL
-Java_io_github_lxp3_avioflow_AudioResampler_nativeProcess(JNIEnv *env, jclass, jlong handle,
-                                                          jobjectArray samples) {
-  try {
-    return to_float_2d_array(
-        env, resampler_from_handle(handle)->process(from_float_2d_array(env, samples)));
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-    return nullptr;
-  }
-}
-
-extern "C" JNIEXPORT jobjectArray JNICALL
-Java_io_github_lxp3_avioflow_AudioResampler_nativeFlush(JNIEnv *env, jclass, jlong handle) {
-  try {
-    return to_float_2d_array(env, resampler_from_handle(handle)->flush());
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-    return nullptr;
-  }
-}
-
-extern "C" JNIEXPORT jint JNICALL
-Java_io_github_lxp3_avioflow_AudioResampler_nativeOutputSampleRate(JNIEnv *env, jclass,
-                                                                   jlong handle) {
-  try {
-    return resampler_from_handle(handle)->output_sample_rate();
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-    return 0;
-  }
-}
-
-extern "C" JNIEXPORT jint JNICALL
-Java_io_github_lxp3_avioflow_AudioResampler_nativeOutputNumChannels(JNIEnv *env, jclass,
-                                                                     jlong handle) {
-  try {
-    return resampler_from_handle(handle)->output_num_channels();
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-    return 0;
-  }
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_io_github_lxp3_avioflow_AudioResampler_nativeDestroy(JNIEnv *, jclass, jlong handle) {
-  delete resampler_from_handle(handle);
-}
-
-extern "C" JNIEXPORT jobjectArray JNICALL
-Java_io_github_lxp3_avioflow_AudioResampler_nativeResample(JNIEnv *env, jclass,
-                                                            jobjectArray samples,
-                                                            jint input_sample_rate,
-                                                            jint output_sample_rate,
-                                                            jint output_num_channels) {
-  try {
-    // -1 is the documented "keep the input channel count" sentinel.
-    std::optional<int> channels;
-    if (output_num_channels > 0) {
-      channels = output_num_channels;
-    }
-    return to_float_2d_array(env, resample(from_float_2d_array(env, samples),
-                                           input_sample_rate, output_sample_rate, channels));
-  } catch (const std::exception &error) {
-    throw_avioflow(env, error);
-    return nullptr;
-  }
 }

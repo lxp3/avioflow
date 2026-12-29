@@ -73,7 +73,7 @@ inline AvfDecodeOptions native(const DecodeOptions &o) {
 }
 struct CodecParams {
   std::vector<AvfCodecOption> items;
-  AvfCodecOptions config = AVF_CODEC_OPTIONS_INIT;
+  AvfEncodeOptions config;
   explicit CodecParams(const EncodeOptions &o) {
     if (o.compression_level && *o.compression_level < 0)
       throw std::invalid_argument("negative compression_level");
@@ -84,17 +84,20 @@ struct CodecParams {
         throw std::invalid_argument("embedded null in codec option");
       items.push_back({key.c_str(), value.c_str()});
     }
-    config = {o.compression_level.value_or(-1), items.data(), items.size()};
+    config = {optional_text(o.codec),
+              optional_text(o.container),
+              o.bit_rate,
+              o.output,
+              o.overwrite,
+              o.compression_level.value_or(-1),
+              items.data(),
+              items.size()};
+  }
+  AvfTrackOptions track(const TrackOptions &o, int mode) const {
+    return {config, o.stream_index.value_or(0), o.stream_index.has_value(),
+            mode};
   }
 };
-inline AvfEncodeOptions native(const EncodeOptions &o) {
-  return {optional_text(o.codec), optional_text(o.container), o.bit_rate,
-          o.output, o.overwrite};
-}
-inline AvfTrackOptions native(const TrackOptions &o, int mode) {
-  return {native(static_cast<const EncodeOptions &>(o)),
-          o.stream_index.value_or(0), o.stream_index.has_value(), mode};
-}
 inline void check(int code) {
   if (code < 0)
     throw Error(code);
@@ -398,10 +401,9 @@ public:
 class AudioEncoder {
   detail::Handle<AvfEncoder, avf_encoder_free> handle;
   static AvfEncoder *open(const char *path, const EncodeOptions &opts) {
-    auto native = detail::native(opts);
     detail::CodecParams params(opts);
     AvfEncoder *p = nullptr;
-    detail::check(avf_encoder_open_ex(path, &native, &params.config, &p));
+    detail::check(avf_encoder_open(path, &params.config, &p));
     return p;
   }
   explicit AudioEncoder(AvfEncoder *p) : handle(p) {}
@@ -452,32 +454,29 @@ inline void save_audio(const std::string &path, const AudioView &v,
 }
 inline void transcode_audio(const std::string &in, const std::string &out,
                             const EncodeOptions &opts = {}) {
-  auto native = detail::native(opts);
   detail::CodecParams params(opts);
-  detail::check(
-      avf_transcode_audio_ex(in.c_str(), out.c_str(), &native, &params.config));
+  detail::check(avf_transcode_audio(in.c_str(), out.c_str(), &params.config));
 }
 inline void extract_audio(const std::string &input, const std::string &output,
                           const TrackOptions &options = {}) {
-  auto native = detail::native(options, AVF_REPLACE);
   detail::CodecParams params(options);
-  detail::check(avf_extract_audio_ex(input.c_str(), output.c_str(), &native,
-                                     &params.config));
+  auto native = params.track(options, AVF_REPLACE);
+  detail::check(avf_extract_audio(input.c_str(), output.c_str(), &native));
 }
 inline void replace_audio(const std::string &video, const std::string &audio,
                           const std::string &output,
                           const TrackOptions &options = {}) {
-  auto native = detail::native(options, AVF_REPLACE);
   detail::CodecParams params(options);
-  detail::check(avf_mux_audio_ex(video.c_str(), audio.c_str(), output.c_str(),
-                                 &native, &params.config));
+  auto native = params.track(options, AVF_REPLACE);
+  detail::check(
+      avf_mux_audio(video.c_str(), audio.c_str(), output.c_str(), &native));
 }
 inline void append_audio(const std::string &video, const std::string &audio,
                          const std::string &output,
                          const TrackOptions &options = {}) {
-  auto native = detail::native(options, AVF_APPEND);
   detail::CodecParams params(options);
-  detail::check(avf_mux_audio_ex(video.c_str(), audio.c_str(), output.c_str(),
-                                 &native, &params.config));
+  auto native = params.track(options, AVF_APPEND);
+  detail::check(
+      avf_mux_audio(video.c_str(), audio.c_str(), output.c_str(), &native));
 }
 } // namespace avioflow

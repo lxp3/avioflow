@@ -19,6 +19,12 @@ const wav = av.loadAudio(data);
 assert(wav.samples instanceof Int16Array);
 assert.equal(wav.frames, 89472);
 assert.equal(av.probe(src).streams[0].sampleRate, 16000);
+// Each Worker must retain its own JS objects, error state and PCM buffers.
+const own = new AudioDecoder(data);
+assert.throws(() => own.seek(-1));
+const chunk = own.readAll(0.1);
+own.close();
+assert.deepEqual(chunk.samples, wav.samples.subarray(0, 1600));
 const d = new AudioDecoder(src, { dtype: "f32" });
 d.seek(1);
 assert.equal(d.readAll(1.5).frames, 8000);

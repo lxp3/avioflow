@@ -4,7 +4,7 @@
 #include <functional>
 
 struct AvfEncoder {
-  AvfEncoder(const char *, AvfEncodeOptions, const AvfCodecOptions *);
+  AvfEncoder(const char *, AvfEncodeOptions);
   void write(const AvfAudioView &);
   void finish();
   avf::Muxer mux;
@@ -16,7 +16,8 @@ private:
   void submit(const AvfAudioView &);
   void drain_fifo(bool);
   void send(AVFrame *);
-  AvfEncodeOptions options;
+  AvfAudioFormat requested;
+  int64_t bit_rate;
   avf::Codec encoder;
   AVStream *stream = nullptr;
   avf::Packet packet = avf::packet();

@@ -83,3 +83,15 @@ test("virtual files", () => {
 test("Node has no browser capture", async () => {
   await assert.rejects(AudioCapture.system(), /browser/);
 });
+
+test("encoder compression level and private options", () => {
+  const opts = {
+    container: "flac",
+    compressionLevel: 0,
+    codecOptions: { lpc_type: "fixed" },
+  };
+  const data = av.saveAudio(null, src, opts);
+  assert.deepEqual(av.loadAudio(data).samples, src.samples);
+  assert.throws(() => av.saveAudio(null, src, { ...opts, compressionLevel: -1 }), RangeError);
+  assert.throws(() => av.saveAudio(null, src, { ...opts, codecOptions: { bad: "1" } }), /bad/);
+});

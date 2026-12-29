@@ -1,8 +1,7 @@
 #include "encoder.h"
 using namespace avf;
-AvfEncoder::AvfEncoder(const char *path, AvfEncodeOptions o,
-                       const AvfCodecOptions *params)
-    : mux(path, o), options(o) {
+AvfEncoder::AvfEncoder(const char *path, AvfEncodeOptions o)
+    : mux(path, o), requested(o.output), bit_rate(o.bit_rate) {
   require(o.bit_rate >= 0, "negative bit rate");
   require(!o.codec || *o.codec, "empty codec");
   auto *c = o.codec ? avcodec_find_encoder_by_name(o.codec)
@@ -10,10 +9,8 @@ AvfEncoder::AvfEncoder(const char *path, AvfEncodeOptions o,
   require(c && c->type == AVMEDIA_TYPE_AUDIO, "audio encoder unavailable",
           AVF_ERROR_UNSUPPORTED);
   encoder = codec(c);
-  const AvfCodecOptions defaults = AVF_CODEC_OPTIONS_INIT;
-  const auto &config = params ? *params : defaults;
   const bool opus = !std::strcmp(c->name, "libopus");
-  const int level = config.compression_level;
+  const int level = o.compression_level;
   require(level >= -1 && (!opus || level <= 10), "invalid compression_level");
   if (level >= 0)
     encoder->compression_level = level;
@@ -27,14 +24,14 @@ AvfEncoder::AvfEncoder(const char *path, AvfEncodeOptions o,
       check(err, (std::string("codec option ") + key).c_str(),
             AVF_ERROR_INVALID_ARGUMENT);
   };
-  require(!config.count || config.items, "missing codec options");
-  for (size_t i = 0; i < config.count; ++i)
-    set(config.items[i].key, config.items[i].value);
+  require(!o.codec_option_count || o.codec_options, "missing codec options");
+  for (size_t i = 0; i < o.codec_option_count; ++i)
+    set(o.codec_options[i].key, o.codec_options[i].value);
 }
 void AvfEncoder::init(AvfAudioFormat in) {
   auto *c = encoder->codec;
   input = in;
-  output = resolve(in, options.output);
+  output = resolve(in, requested);
   encoder->sample_rate = output.sample_rate;
   encoder->time_base = {1, output.sample_rate};
   if (output.channel_mask)
@@ -50,9 +47,9 @@ void AvfEncoder::init(AvfAudioFormat in) {
   if (configs) {
     auto *formats = static_cast<const AVSampleFormat *>(configs);
     auto accepts = [&](AVSampleFormat f) {
-      return (!options.output.dtype ||
+      return (!requested.dtype ||
               av_get_packed_sample_fmt(f) == av_get_packed_sample_fmt(fmt)) &&
-             (options.output.layout == AVF_LAYOUT_AUTO ||
+             (requested.layout == AVF_LAYOUT_AUTO ||
               av_sample_fmt_is_planar(f) == av_sample_fmt_is_planar(fmt));
     };
     if (std::find(formats, formats + count, fmt) == formats + count) {
@@ -69,8 +66,8 @@ void AvfEncoder::init(AvfAudioFormat in) {
     }
   }
   encoder->sample_fmt = fmt;
-  if (options.bit_rate)
-    encoder->bit_rate = options.bit_rate;
+  if (bit_rate)
+    encoder->bit_rate = bit_rate;
   if (mux.ctx->oformat->flags & AVFMT_GLOBALHEADER)
     encoder->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
   check(avcodec_open2(encoder.get(), c, nullptr), "open audio encoder",
@@ -88,7 +85,7 @@ void AvfEncoder::init(AvfAudioFormat in) {
   // A default speaker mask on the encoder adds no PCM work when
   // the caller supplied only a channel count.
   auto pcm = input;
-  if (!pcm.channel_mask && !options.output.channel_mask &&
+  if (!pcm.channel_mask && !requested.channel_mask &&
       pcm.channels == output.channels)
     pcm.channel_mask = output.channel_mask;
   if (!same(pcm, output))
@@ -189,8 +186,7 @@ void AvfEncoder::write(const AvfAudioView &v) {
 void AvfEncoder::finish() {
   if (finished)
     return;
-  require(stream && !failed, "no valid encoder input",
-          AVF_ERROR_INVALID_STATE);
+  require(stream && !failed, "no valid encoder input", AVF_ERROR_INVALID_STATE);
   failed = true;
   if (converter)
     while (auto tail = converter->finish())

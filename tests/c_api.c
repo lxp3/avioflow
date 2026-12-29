@@ -21,12 +21,12 @@ int main(int argc, char **argv) {
   CHECK(v && v->frames && v->format.dtype == AVF_SAMPLE_FMT_S16);
   CHECK(v->format.layout == AVF_LAYOUT_INTERLEAVED);
   AvfEncoder *e = NULL;
-  AvfCodecOptions params = AVF_CODEC_OPTIONS_INIT;
+  AvfEncodeOptions params = AVF_ENCODE_OPTIONS_INIT;
   CHECK(params.compression_level == -1);
   AvfCodecOption invalid = {"unknown", "1"};
-  params.items = &invalid;
-  params.count = 1;
-  CHECK(avf_encoder_open_ex(NULL, NULL, &params, &e) == AVF_ERROR_INVALID_ARGUMENT && !e);
+  params.codec_options = &invalid;
+  params.codec_option_count = 1;
+  CHECK(avf_encoder_open(NULL, &params, &e) == AVF_ERROR_INVALID_ARGUMENT && !e);
   CHECK(avf_encoder_open(NULL, NULL, &e) == AVF_OK);
   CHECK(avf_encoder_write(e, v) == AVF_OK);
   avf_audio_free(b);

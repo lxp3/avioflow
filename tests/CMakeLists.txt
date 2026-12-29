@@ -26,6 +26,9 @@ endif()
 
 # Exercise the native queue and converter without opening a hardware endpoint.
 find_package(Threads REQUIRED)
+avioflow_test(concurrency_test concurrency.cpp)
+target_link_libraries(concurrency_test PRIVATE Threads::Threads)
+set_tests_properties(concurrency_test PROPERTIES TIMEOUT 20)
 add_executable(capture_test capture.cpp
     ../src/audio/buffer.cpp ../src/audio/converter.cpp
     ../src/capture/capture.cpp ../src/capture/queue.cpp)

@@ -18,8 +18,9 @@ extern "C" {
 #endif
 
 /* Initialize options with the corresponding AVF_*_OPTIONS_INIT macro.
-   Serialize access to each handle unless documented otherwise.
-   Strings passed to functions are borrowed during the call. */
+   Independent handles can run in parallel. Serialize access to each handle
+   unless documented otherwise. Strings passed to functions are borrowed during
+   the call. */
 typedef int32_t AvfStatus;
 enum {
   AVF_OK = 0,
@@ -53,7 +54,7 @@ typedef enum AvfSampleLayout {
 #define AVF_DECODE_OPTIONS_INIT                                                \
   { AVF_AUDIO_FORMAT_INIT, NULL, 0, 0, 0, 0 }
 #define AVF_ENCODE_OPTIONS_INIT                                                \
-  { NULL, NULL, 0, AVF_AUDIO_FORMAT_INIT, 0 }
+  { NULL, NULL, 0, AVF_AUDIO_FORMAT_INIT, 0, -1, NULL, 0 }
 #define AVF_TRACK_OPTIONS_INIT                                                 \
   { AVF_ENCODE_OPTIONS_INIT, 0, 0, AVF_REPLACE }
 enum { AVF_REPLACE, AVF_APPEND };
@@ -88,25 +89,20 @@ typedef struct AvfDecodeOptions {
   int32_t stream_index,
       select_stream; /* select_stream=1 uses the absolute index */
 } AvfDecodeOptions;
+typedef struct AvfCodecOption {
+  const char *key, *value;
+} AvfCodecOption;
 typedef struct AvfEncodeOptions {
   const char *codec;
   const char *container;
   int64_t bit_rate;
   AvfAudioFormat output;
   int32_t overwrite;
-} AvfEncodeOptions;
-/* Private encoder options. Strings are borrowed only during the call.
-   -1 uses the codec default. libopus defaults to level 10 and VBR on. */
-typedef struct AvfCodecOption {
-  const char *key, *value;
-} AvfCodecOption;
-typedef struct AvfCodecOptions {
+  /* -1 uses the codec default. libopus defaults to level 10 and VBR on. */
   int32_t compression_level;
-  const AvfCodecOption *items;
-  size_t count;
-} AvfCodecOptions;
-#define AVF_CODEC_OPTIONS_INIT                                                 \
-  { -1, NULL, 0 }
+  const AvfCodecOption *codec_options;
+  size_t codec_option_count;
+} AvfEncodeOptions;
 
 typedef struct AvfTrackOptions {
   AvfEncodeOptions audio; /* null codec = stream copy */
@@ -223,10 +219,6 @@ AVF_API AvfStatus avf_convert_audio(const AvfAudioView *, AvfAudioFormat output,
    The first write determines the input format. */
 AVF_API AvfStatus avf_encoder_open(const char *path, const AvfEncodeOptions *,
                                    AvfEncoder **out);
-AVF_API AvfStatus avf_encoder_open_ex(const char *path,
-                                      const AvfEncodeOptions *,
-                                      const AvfCodecOptions *,
-                                      AvfEncoder **out);
 AVF_API AvfStatus avf_encoder_write(AvfEncoder *, const AvfAudioView *);
 AVF_API AvfStatus avf_encoder_finish(AvfEncoder *);
 /* Borrowed until encoder destruction, available after finish. */
@@ -234,19 +226,10 @@ AVF_API const uint8_t *avf_encoder_bytes(const AvfEncoder *, size_t *size);
 AVF_API void avf_encoder_free(AvfEncoder *);
 AVF_API AvfStatus avf_transcode_audio(const char *input, const char *output,
                                       const AvfEncodeOptions *);
-AVF_API AvfStatus avf_transcode_audio_ex(const char *input, const char *output,
-                                         const AvfEncodeOptions *,
-                                         const AvfCodecOptions *);
 AVF_API AvfStatus avf_extract_audio(const char *input, const char *output,
                                     const AvfTrackOptions *);
-AVF_API AvfStatus avf_extract_audio_ex(const char *input, const char *output,
-                                       const AvfTrackOptions *,
-                                       const AvfCodecOptions *);
 AVF_API AvfStatus avf_mux_audio(const char *video, const char *audio,
                                 const char *output, const AvfTrackOptions *);
-AVF_API AvfStatus avf_mux_audio_ex(const char *video, const char *audio,
-                                   const char *output, const AvfTrackOptions *,
-                                   const AvfCodecOptions *);
 #ifdef __cplusplus
 }
 #endif

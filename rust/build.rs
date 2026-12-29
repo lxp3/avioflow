@@ -1,12 +1,4 @@
-//! Builds the avioflow C++ core plus the C ABI shim in `csrc/`, then emits the
-//! link flags needed to bind them into the crate.
-//!
-//! The CMake project is the repository root (the crate's parent directory). It
-//! It is configured with static linkage throughout, so consumers of this crate
-//! do not have to locate shared libraries at runtime. The C ABI the crate binds
-//! to is part of the core library itself, so no separate binding target is
-//! built here.
-
+//! Build the C ABI and its static dependencies.
 use std::collections::HashSet;
 use std::env;
 use std::fs;
@@ -124,8 +116,14 @@ fn rerun_if_changed(manifest_dir: &Path, project_root: &Path) {
     );
     println!(
         "cargo:rerun-if-changed={}",
-        project_root.join("avioflow").display()
+        project_root.join("include").display()
     );
+    for dir in ["src", "cmake", "version.txt"] {
+        println!(
+            "cargo:rerun-if-changed={}",
+            project_root.join(dir).display()
+        );
+    }
     println!("cargo:rerun-if-env-changed=AVIOFLOW_CMAKE_ARGS");
 }
 
@@ -135,7 +133,6 @@ fn build_native(project_root: &Path) -> PathBuf {
         .define("BUILD_SHARED_LIBS", "OFF")
         .define("AVIOFLOW_BUILD_TESTS", "OFF")
         .define("BUILD_TESTING", "OFF")
-        .define("AVIOFLOW_ENABLE_BINARY", "OFF")
         .define("AVIOFLOW_ENABLE_PYTHON", "OFF")
         .define("AVIOFLOW_ENABLE_NODE_JS", "OFF")
         .define("AVIOFLOW_ENABLE_JAVA", "OFF")

@@ -1,5 +1,7 @@
 name: Build WASM
 on:
+  pull_request:
+    paths: ['wasm/**', 'src/**', 'include/**', 'cmake/**', 'CMakeLists.txt', 'version.txt', '.github/workflows/wasm.yml']
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -12,7 +14,7 @@ permissions:
 
 jobs:
   build-wasm:
-    if: github.event_name == 'workflow_dispatch' || inputs.build-wasm
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' || inputs.build-wasm
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

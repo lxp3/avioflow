@@ -87,8 +87,7 @@ void protect_input(const char *path, const char *dest) {
 }
 } // namespace
 void tracks(const char *video, const char *audio, const char *dest,
-            AvfTrackOptions opts, const AvfCodecOptions *params,
-            bool transcode) {
+            AvfTrackOptions opts, bool transcode) {
   protect_input(audio, dest);
   if (video)
     protect_input(video, dest);
@@ -101,7 +100,7 @@ void tracks(const char *video, const char *audio, const char *dest,
     d.stream_index = opts.stream_index;
     AvfDecoder decoder(d);
     decoder.open(audio);
-    AvfEncoder encoder(dest, options, params);
+    AvfEncoder encoder(dest, options);
     VideoTracks tracks(video, encoder.mux, opts.mode == AVF_APPEND);
     encoder.before_packet = [&](int64_t ts) {
       tracks.through(encoder.mux, ts);
@@ -129,7 +128,7 @@ void tracks(const char *video, const char *audio, const char *dest,
     return;
   }
   auto fmt = options.output;
-  require((!params || (params->compression_level == -1 && !params->count)) &&
+  require((options.compression_level == -1 && !options.codec_option_count) &&
               !options.bit_rate && !fmt.dtype && !fmt.sample_rate &&
               !fmt.channels && !fmt.channel_mask &&
               fmt.layout == AVF_LAYOUT_AUTO,

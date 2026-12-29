@@ -1,5 +1,8 @@
 include(FetchContent)
 include(CheckCXXSourceCompiles)
+if(POLICY CMP0144)
+    cmake_policy(SET CMP0144 NEW)
+endif()
 
 set(_ffmpeg_release_base "https://github.com/lxp3/ffmpeg-build/releases/download/v0.3.4")
 
@@ -59,7 +62,10 @@ else()
 endif()
 
 set(FFMPEG_ROOT "" CACHE PATH "Explicit FFmpeg SDK root")
-if(NOT FFMPEG_ROOT AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
+# Locally built static codecs may lack PIC. Loadable modules need the
+# pinned PIC build unless the caller explicitly supplies a suitable SDK.
+if(NOT FFMPEG_ROOT AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING
+   AND (BUILD_SHARED_LIBS OR NOT (AVIOFLOW_ENABLE_JAVA OR AVIOFLOW_ENABLE_NODE_JS OR AVIOFLOW_ENABLE_PYTHON)))
     set(_local_sdk "${PROJECT_SOURCE_DIR}/../ffmpeg-build/outputs/ffmpeg-7.1-${_ffmpeg_linkage}-${_ffmpeg_arch}-linux-gnu")
     if(EXISTS "${_local_sdk}/lib/cmake/FFmpeg/FFmpegConfig.cmake")
         get_filename_component(FFMPEG_ROOT "${_local_sdk}" ABSOLUTE)

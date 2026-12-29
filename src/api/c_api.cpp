@@ -235,12 +235,8 @@ AvfStatus avf_convert_audio(const AvfAudioView *v, AvfAudioFormat target,
 }
 AvfStatus avf_encoder_open(const char *path, const AvfEncodeOptions *o,
                            AvfEncoder **out) {
-  return avf_encoder_open_ex(path, o, nullptr, out);
-}
-AvfStatus avf_encoder_open_ex(const char *path, const AvfEncodeOptions *o,
-                              const AvfCodecOptions *params, AvfEncoder **out) {
   return create(out, [&] {
-    return std::make_unique<AvfEncoder>(path, encode_options(o), params);
+    return std::make_unique<AvfEncoder>(path, encode_options(o));
   });
 }
 AvfStatus avf_encoder_write(AvfEncoder *p, const AvfAudioView *v) {
@@ -263,40 +259,25 @@ const uint8_t *avf_encoder_bytes(const AvfEncoder *p, size_t *n) {
 void avf_encoder_free(AvfEncoder *p) { delete p; }
 AvfStatus avf_transcode_audio(const char *in, const char *out,
                               const AvfEncodeOptions *o) {
-  return avf_transcode_audio_ex(in, out, o, nullptr);
-}
-AvfStatus avf_transcode_audio_ex(const char *in, const char *out,
-                                 const AvfEncodeOptions *o,
-                                 const AvfCodecOptions *params) {
   return guard([&] {
     auto opts = track_options(nullptr);
     opts.audio = encode_options(o);
-    tracks(nullptr, in, out, opts, params, true);
+    tracks(nullptr, in, out, opts, true);
     return AVF_OK;
   });
 }
 AvfStatus avf_extract_audio(const char *in, const char *out,
                             const AvfTrackOptions *o) {
-  return avf_extract_audio_ex(in, out, o, nullptr);
-}
-AvfStatus avf_extract_audio_ex(const char *in, const char *out,
-                               const AvfTrackOptions *o,
-                               const AvfCodecOptions *params) {
   return guard([&] {
-    tracks(nullptr, in, out, track_options(o), params);
+    tracks(nullptr, in, out, track_options(o));
     return AVF_OK;
   });
 }
 AvfStatus avf_mux_audio(const char *video, const char *audio, const char *out,
                         const AvfTrackOptions *o) {
-  return avf_mux_audio_ex(video, audio, out, o, nullptr);
-}
-AvfStatus avf_mux_audio_ex(const char *video, const char *audio,
-                           const char *out, const AvfTrackOptions *o,
-                           const AvfCodecOptions *params) {
   return guard([&] {
     require(video, "video required");
-    tracks(video, audio, out, track_options(o), params);
+    tracks(video, audio, out, track_options(o));
     return AVF_OK;
   });
 }

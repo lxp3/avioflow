@@ -83,32 +83,44 @@ template <class F> auto bytes_view(py::buffer data, F fn) {
 }
 TrackOptions encoding(std::string codec, std::string container,
                       int64_t bit_rate, bool overwrite,
-                      std::optional<int> stream_index, AudioFormat output) {
+                      std::optional<int> stream_index, AudioFormat output,
+                      std::optional<int> level,
+                      std::map<std::string, std::string> options) {
   TrackOptions o;
   o.codec = codec;
   o.container = container;
   o.bit_rate = bit_rate;
+  o.compression_level = level;
+  o.codec_options = std::move(options);
   o.overwrite = overwrite;
   o.stream_index = stream_index;
   o.output = output;
   o.output.layout = AVF_LAYOUT_AUTO;
   return o;
 }
-struct Capture {
-  AudioCapture source;
-  std::atomic_flag reading = ATOMIC_FLAG_INIT;
-  explicit Capture(AudioCapture s) : source(std::move(s)) {}
-  AudioBuffer read() {
-    if (reading.test_and_set())
-      throw std::logic_error("capture already has a reader");
+template <class F> auto unlocked(F fn) {
+  py::gil_scoped_release release;
+  return fn();
+}
+
+template <class T> struct Instance {
+  T source;
+  std::atomic_flag busy = ATOMIC_FLAG_INIT;
+  explicit Instance(T value) : source(std::move(value)) {}
+  template <class F> auto run(F fn) {
+    if (busy.test_and_set())
+      throw std::runtime_error("avioflow instance is busy");
     struct Reset {
       std::atomic_flag &flag;
       ~Reset() { flag.clear(); }
-    } reset{reading};
-    py::gil_scoped_release release;
-    return source.read();
+    } reset{busy};
+    return unlocked([&] { return fn(source); });
   }
 };
+using Decoder = Instance<AudioDecoder>;
+using Encoder = Instance<AudioEncoder>;
+using Converter = Instance<AudioConverter>;
+using Capture = Instance<AudioCapture>;
 } // namespace
 PYBIND11_MODULE(_avioflow, m) {
   py::register_exception<Error>(m, "Error", PyExc_RuntimeError);
@@ -130,51 +142,89 @@ PYBIND11_MODULE(_avioflow, m) {
         return o;
       }));
   py::class_<TrackOptions>(m, "EncodeOptions").def(py::init(&encoding));
-  py::class_<AudioDecoder>(m, "Decoder")
-      .def(py::init<const std::string &, const DecodeOptions &>(),
-           py::call_guard<py::gil_scoped_release>())
+  py::class_<Decoder>(m, "Decoder")
+      .def(py::init([](const std::string &path, const DecodeOptions &o) {
+        py::gil_scoped_release release;
+        return std::make_unique<Decoder>(AudioDecoder(path, o));
+      }))
       .def_static("memory",
                   [](py::buffer b, const DecodeOptions &o) {
                     return bytes_view(b, [&](auto p, size_t n) {
-                      return AudioDecoder::memory(p, n, o);
+                      return unlocked([&] {
+                        return std::make_unique<Decoder>(
+                            AudioDecoder::memory(p, n, o));
+                      });
                     });
                   })
-      .def_static("stream", &AudioDecoder::stream)
-      .def_static("device", &AudioDecoder::device,
-                  py::call_guard<py::gil_scoped_release>())
+      .def_static(
+          "stream",
+          [](const DecodeOptions &o) {
+            return std::make_unique<Decoder>(AudioDecoder::stream(o));
+          },
+          py::call_guard<py::gil_scoped_release>())
+      .def_static(
+          "device",
+          [](const std::string &backend, const std::string &name,
+             const DecodeOptions &o) {
+            return std::make_unique<Decoder>(
+                AudioDecoder::device(backend, name, o));
+          },
+          py::call_guard<py::gil_scoped_release>())
       .def("feed",
-           [](AudioDecoder &d, py::buffer b) {
-             bytes_view(b, [&](auto p, size_t n) { d.feed(p, n); });
+           [](Decoder &d, py::buffer b) {
+             bytes_view(b, [&](auto p, size_t n) {
+               d.run([&](auto &s) { s.feed(p, n); });
+             });
            })
-      .def("finish_input", &AudioDecoder::finish_input)
-      .def("info", [](AudioDecoder &d) { return metadata(d.info()); })
-      .def("seek", &AudioDecoder::seek)
+      .def("finish_input",
+           [](Decoder &d) { d.run([](auto &s) { s.finish_input(); }); })
+      .def("info",
+           [](Decoder &d) {
+             return metadata(d.run([](auto &s) { return s.info(); }));
+           })
+      .def("seek",
+           [](Decoder &d, double seconds) {
+             d.run([&](auto &s) { s.seek(seconds); });
+           })
       .def("read",
-           [](AudioDecoder &d) {
-             auto r = d.try_read();
+           [](Decoder &d) {
+             auto r = d.run([](auto &s) { return s.try_read(); });
              if (r.status == ReadStatus::NeedInput)
                return py::object(py::ellipsis());
              return block(std::move(r.buffer));
            })
-      .def("read_all", [](AudioDecoder &d, double stop) {
-        return block(d.read_all(stop));
+      .def("read_all", [](Decoder &d, double stop) {
+        return block(d.run([&](auto &s) { return s.read_all(stop); }));
       });
-  py::class_<AudioEncoder>(m, "Encoder")
+  py::class_<Encoder>(m, "Encoder")
       .def(py::init([](std::optional<std::string> path, const TrackOptions &o) {
-        return path ? AudioEncoder(*path, o) : AudioEncoder::memory(o);
+        py::gil_scoped_release release;
+        return std::make_unique<Encoder>(path ? AudioEncoder(*path, o)
+                                              : AudioEncoder::memory(o));
       }))
-      .def("write", [](AudioEncoder &e, py::array a,
-                       int rate) { e.write(view(a, rate)); })
-      .def("finish", &AudioEncoder::finish)
-      .def("bytes", [](AudioEncoder &e) {
-        auto b = e.bytes();
+      .def("write",
+           [](Encoder &e, py::array a, int rate) {
+             auto v = view(a, rate);
+             e.run([&](auto &s) { s.write(v); });
+           })
+      .def("finish", [](Encoder &e) { e.run([](auto &s) { s.finish(); }); })
+      .def("bytes", [](Encoder &e) {
+        auto b = e.run([](auto &s) { return s.bytes(); });
         return py::bytes(reinterpret_cast<const char *>(b.data()), b.size());
       });
-  py::class_<AudioConverter>(m, "Converter")
-      .def(py::init<AudioFormat>())
-      .def("process", [](AudioConverter &c, py::array a,
-                         int rate) { return block(c.process(view(a, rate))); })
-      .def("finish", [](AudioConverter &c) { return block(c.finish()); });
+  py::class_<Converter>(m, "Converter")
+      .def(py::init([](AudioFormat f) {
+        py::gil_scoped_release release;
+        return std::make_unique<Converter>(AudioConverter(f));
+      }))
+      .def("process",
+           [](Converter &c, py::array a, int rate) {
+             auto v = view(a, rate);
+             return block(c.run([&](auto &s) { return s.process(v); }));
+           })
+      .def("finish", [](Converter &c) {
+        return block(c.run([](auto &s) { return s.finish(); }));
+      });
   m.def("convert", [](py::array a, int rate, AudioFormat f) {
     auto v = view(a, rate);
     AudioBuffer out;
@@ -193,7 +243,9 @@ PYBIND11_MODULE(_avioflow, m) {
     }
     return block(std::move(out));
   });
-  m.def("probe", [](const std::string &path) { return metadata(probe(path)); });
+  m.def("probe", [](const std::string &path) {
+    return metadata(unlocked([&] { return probe(path); }));
+  });
   m.def(
       "transcode_audio",
       [](const std::string &a, const std::string &b, const TrackOptions &o) {
@@ -215,40 +267,42 @@ PYBIND11_MODULE(_avioflow, m) {
   });
   m.def("capabilities", [](int kind) {
     py::dict result;
-    for (auto &i : capabilities(kind))
+    for (auto &i : unlocked([&] { return capabilities(kind); }))
       result[py::str(i.name)] = i.description;
     return result;
   });
   m.def("devices", [](const std::string &backend) {
     py::dict result;
-    for (auto &i : devices(backend))
+    for (auto &i : unlocked([&] { return devices(backend); }))
       result[py::str(i.name)] = i.description;
     return result;
   });
   py::class_<Capture>(m, "Capture")
       .def(py::init([](bool mic, std::optional<std::string> id, AudioFormat f,
                        int frame, int buffer) {
-             CaptureOptions o(f);
-             o.frame_ms = frame;
-             o.buffer_ms = buffer;
-             return std::make_unique<Capture>(id ? AudioCapture::device(*id, o)
-                                              : mic
-                                                  ? AudioCapture::microphone(o)
-                                                  : AudioCapture::system(o));
-           }),
-           py::call_guard<py::gil_scoped_release>())
-      .def_static("devices",
-                  [] {
-                    py::list l;
-                    for (auto &d : AudioCapture::devices())
-                      l.append(
-                          py::dict("id"_a = d.id, "name"_a = d.name,
-                                   "source"_a = d.source == AVF_CAPTURE_SYSTEM
-                                                    ? "system"
-                                                    : "microphone"));
-                    return l;
-                  })
-      .def("read", [](Capture &c) { return block(c.read()); })
+        py::gil_scoped_release release;
+        CaptureOptions o(f);
+        o.frame_ms = frame;
+        o.buffer_ms = buffer;
+        return std::make_unique<Capture>(id    ? AudioCapture::device(*id, o)
+                                         : mic ? AudioCapture::microphone(o)
+                                               : AudioCapture::system(o));
+      }))
+      .def_static(
+          "devices",
+          [] {
+            py::list l;
+            for (auto &d : unlocked([&] { return AudioCapture::devices(); }))
+              l.append(py::dict("id"_a = d.id, "name"_a = d.name,
+                                "source"_a = d.source == AVF_CAPTURE_SYSTEM
+                                                 ? "system"
+                                                 : "microphone"));
+            return l;
+          })
+      .def("read",
+           [](Capture &c) {
+             return block(c.run([](auto &s) { return s.read(); }));
+           })
       .def(
           "stop", [](Capture &c) { c.source.stop(); },
           py::call_guard<py::gil_scoped_release>())

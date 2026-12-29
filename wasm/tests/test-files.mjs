@@ -1,3 +1,4 @@
+import { Worker } from "node:worker_threads";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -86,4 +87,27 @@ test("cancellation before startup never creates a worker or output", async () =>
   await assert.rejects(decodeAudio(source, { signal }).next(), {
     name: "AbortError",
   });
+});
+
+test("cancelling one file worker leaves the other decoder running", async (t) => {
+  const original = globalThis.Worker;
+  t.after(() => { globalThis.Worker = original; });
+  globalThis.Worker = class extends Worker {
+    constructor() {
+      super(new URL("./file-worker-node.mjs", import.meta.url));
+      this.on("message", (data) => this.onmessage({ data }));
+      this.on("error", (error) => this.onerror(error));
+    }
+  };
+  const wav = readFileSync(new URL("../../public/wavs/zh-s16.wav", import.meta.url));
+  const controller = new AbortController();
+  const a = decodeAudio(wav, { signal: controller.signal });
+  const b = decodeAudio(wav);
+  const [first, second] = await Promise.all([a.next(), b.next()]);
+  assert.deepEqual(first.value.samples, second.value.samples);
+  controller.abort();
+  await assert.rejects(a.next(), { name: "AbortError" });
+  let frames = second.value.frames;
+  for await (const frame of b) frames += frame.frames;
+  assert.equal(frames, 89472);
 });

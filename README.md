@@ -7,6 +7,16 @@ Avioflow 是基于 FFmpeg 7.1 的 C/C++ 音视频处理库，支持音频编解�
 - [Node.js 与 Electron](nodejs/README.md)
 - [Python 与 NumPy](python/README.md)
 - [WebAssembly、浏览器与 Node.js](wasm/README.md)
+- [Go](go/README.md)、[Rust](rust/README.md)、[Java](java/README.md)
+
+## 多线程
+
+独立实例可并行执行。C 和 C++ 调用者负责串行访问同一实例，包括释放句柄。
+采集允许一个读取线程和一个停止线程，释放前须等待读取结束。
+错误和统计信息属于当前线程，下一次原生调用前读取错误。日志级别作用于进程。
+输入缓冲区在调用期间保持有效且不可修改。借用模式的内存解码器要求输入持续有效至解码器销毁。
+
+`python benchmarks/threads.py 256` 用固定任务数比较 1、2、4、8、16 线程的耗时、CPU 占用、吞吐量和 PCM 复制量。使用 `--per-thread` 固定每个线程的任务数，`--input` 指定音频文件。
 
 ## 读取、转换和保存音频
 
@@ -55,7 +65,18 @@ opus.codec_options = {{"vbr", "constrained"}};
 transcode_audio("speech.wav", "speech.ogg", opus);
 ```
 
-C 接口用 `AVF_CODEC_OPTIONS_INIT` 初始化 `AvfCodecOptions`，传给 `avf_encoder_open_ex`、`avf_transcode_audio_ex`、`avf_extract_audio_ex` 或 `avf_mux_audio_ex`。复制音轨时省略编码参数。
+C 接口使用 `AVF_ENCODE_OPTIONS_INIT` 初始化 `AvfEncodeOptions`。抽取或混流时使用 `AVF_TRACK_OPTIONS_INIT` 初始化 `AvfTrackOptions`，在 `audio` 字段设置编码参数。复制音轨时省略编码参数。
+
+```c
+AvfCodecOption items[] = {{"vbr", "constrained"}};
+AvfEncodeOptions options = AVF_ENCODE_OPTIONS_INIT;
+options.codec = "libopus";
+options.bit_rate = 32000;
+options.compression_level = 5;
+options.codec_options = items;
+options.codec_option_count = 1;
+AvfStatus status = avf_transcode_audio("speech.wav", "speech.ogg", &options);
+```
 
 ## 视频音轨
 
@@ -166,7 +187,7 @@ ctest --test-dir build --output-on-failure
 cmake --install build --prefix "$PWD/build/sdk"
 ```
 
-`-DFFMPEG_ROOT=/path/to/sdk` 指定包含 `lib/cmake/FFmpeg/FFmpegConfig.cmake` 的 SDK。未指定时，Linux 本机构建先在 `../ffmpeg-build/outputs` 中查找匹配架构和链接方式的 SDK，找不到时下载固定版本并校验 SHA256。视频输出所需的封装器见 [FFmpeg 配置](docs/formats.md)。
+`-DFFMPEG_ROOT=/path/to/sdk` 指定包含 `lib/cmake/FFmpeg/FFmpegConfig.cmake` 的 SDK。Linux 的 Python、Node.js 和 JNI 模块静态链接时要求 FFmpeg 及其依赖均使用 `-fPIC` 编译，默认下载固定版本并校验 SHA256。其他 Linux 本机构建优先从 `../ffmpeg-build/outputs` 查找匹配的 SDK。视频输出所需的封装器见 [FFmpeg 配置](docs/formats.md)。
 
 下游项目可使用 `pkg-config --cflags --libs avioflow` 或 CMake。
 
