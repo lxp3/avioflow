@@ -4,6 +4,7 @@ Avioflow 是基于 FFmpeg 7.1 的 C/C++ 音视频处理库，支持音频编解�
 
 - C++17 使用 [avioflow/avioflow.hpp](include/avioflow/avioflow.hpp)
 - C 使用 [avioflow/c_api.h](include/avioflow/c_api.h)
+- [Node.js 与 Electron](nodejs/README.md)
 - [Python 与 NumPy](python/README.md)
 - [WebAssembly、浏览器与 Node.js](wasm/README.md)
 
@@ -40,6 +41,21 @@ transcode_audio("input.mp3", "output.wav");
 `data<T>()` 直接返回指针，T 必须匹配缓冲区的采样类型。交错布局用 `data<T>()[i * channels + ch]` 访问第 i 帧的第 ch 个声道，分平面布局用 `data<T>(ch)[i]`。缓冲区释放后指针失效。
 
 `interleaved_view(ptr, total_samples, rate, channels)` 借用调用方的连续 PCM 内存。`total_samples` 是所有声道的元素总数。
+
+### 编码参数
+
+`compression_level` 指定压缩等级，`codec_options` 设置编码器私有选项。省略时使用 FFmpeg 编码器默认值。libopus 默认等级为 10，`vbr` 为 `on`。
+
+```cpp
+EncodeOptions opus;
+opus.codec = "libopus";
+opus.bit_rate = 32000;
+opus.compression_level = 5;
+opus.codec_options = {{"vbr", "constrained"}};
+transcode_audio("speech.wav", "speech.ogg", opus);
+```
+
+C 接口用 `AVF_CODEC_OPTIONS_INIT` 初始化 `AvfCodecOptions`，传给 `avf_encoder_open_ex`、`avf_transcode_audio_ex`、`avf_extract_audio_ex` 或 `avf_mux_audio_ex`。复制音轨时省略编码参数。
 
 ## 视频音轨
 

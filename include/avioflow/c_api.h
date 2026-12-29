@@ -95,6 +95,19 @@ typedef struct AvfEncodeOptions {
   AvfAudioFormat output;
   int32_t overwrite;
 } AvfEncodeOptions;
+/* Private encoder options. Strings are borrowed only during the call.
+   -1 uses the codec default. libopus defaults to level 10 and VBR on. */
+typedef struct AvfCodecOption {
+  const char *key, *value;
+} AvfCodecOption;
+typedef struct AvfCodecOptions {
+  int32_t compression_level;
+  const AvfCodecOption *items;
+  size_t count;
+} AvfCodecOptions;
+#define AVF_CODEC_OPTIONS_INIT                                                 \
+  { -1, NULL, 0 }
+
 typedef struct AvfTrackOptions {
   AvfEncodeOptions audio; /* null codec = stream copy */
   int32_t stream_index, select_stream, mode;
@@ -210,6 +223,10 @@ AVF_API AvfStatus avf_convert_audio(const AvfAudioView *, AvfAudioFormat output,
    The first write determines the input format. */
 AVF_API AvfStatus avf_encoder_open(const char *path, const AvfEncodeOptions *,
                                    AvfEncoder **out);
+AVF_API AvfStatus avf_encoder_open_ex(const char *path,
+                                      const AvfEncodeOptions *,
+                                      const AvfCodecOptions *,
+                                      AvfEncoder **out);
 AVF_API AvfStatus avf_encoder_write(AvfEncoder *, const AvfAudioView *);
 AVF_API AvfStatus avf_encoder_finish(AvfEncoder *);
 /* Borrowed until encoder destruction, available after finish. */
@@ -217,10 +234,19 @@ AVF_API const uint8_t *avf_encoder_bytes(const AvfEncoder *, size_t *size);
 AVF_API void avf_encoder_free(AvfEncoder *);
 AVF_API AvfStatus avf_transcode_audio(const char *input, const char *output,
                                       const AvfEncodeOptions *);
+AVF_API AvfStatus avf_transcode_audio_ex(const char *input, const char *output,
+                                         const AvfEncodeOptions *,
+                                         const AvfCodecOptions *);
 AVF_API AvfStatus avf_extract_audio(const char *input, const char *output,
                                     const AvfTrackOptions *);
+AVF_API AvfStatus avf_extract_audio_ex(const char *input, const char *output,
+                                       const AvfTrackOptions *,
+                                       const AvfCodecOptions *);
 AVF_API AvfStatus avf_mux_audio(const char *video, const char *audio,
                                 const char *output, const AvfTrackOptions *);
+AVF_API AvfStatus avf_mux_audio_ex(const char *video, const char *audio,
+                                   const char *output, const AvfTrackOptions *,
+                                   const AvfCodecOptions *);
 #ifdef __cplusplus
 }
 #endif

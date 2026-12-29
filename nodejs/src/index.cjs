@@ -1,26 +1,64 @@
-/**
- * @file index.cjs
- * @brief CommonJS wrapper for avioflow (for compatibility with require())
- */
+"use strict";
 
-// Synchronous wrapper that loads the ESM module
-let avioflowModule = null;
+if (!(Number(process.versions.napi) >= 8)) {
+  throw new Error("avioflow requires Node-API 8 or later");
+}
+const platform = process.platform + "-" + process.arch;
+const binding = process.env.AVIOFLOW_BINDINGS_PATH || "@lxp3/" + platform;
+let native;
+try {
+  native = require(binding);
+} catch (error) {
+  throw new Error(
+    "Cannot load avioflow for " + platform + ": " + error.message,
+  );
+}
 
-// Load the ESM module on first require
-const loadPromise = import('./index.js').then(mod => {
-    avioflowModule = mod.default || mod;
-    return avioflowModule;
-});
+class AudioDecoder {
+  constructor(source, options) {
+    Object.assign(this, native.AudioDecoder(source, options));
+  }
+  static stream(options) {
+    return new AudioDecoder(null, options);
+  }
+}
+class AudioEncoder {
+  constructor(path = null, options) {
+    Object.assign(this, native.AudioEncoder(path, options));
+  }
+}
+class AudioConverter {
+  constructor(options) {
+    Object.assign(this, native.AudioConverter(options));
+  }
+}
 
-// Export a getter that returns the loaded module or throws if not ready
-module.exports = new Proxy({}, {
-    get(target, prop) {
-        if (!avioflowModule) {
-            throw new Error('avioflow module not loaded yet. Use async initialization: const avioflow = await require("avioflow/cjs")');
-        }
-        return avioflowModule[prop];
-    }
-});
+function loadAudio(source, options = {}) {
+  const decoder = new AudioDecoder(source, options);
+  try {
+    if (options.start !== undefined) decoder.seek(options.start);
+    return decoder.readAll(options.stop);
+  } finally {
+    decoder.close();
+  }
+}
 
-// Also export the load promise for async initialization
-module.exports.ready = loadPromise;
+function saveAudio(path, audio, options) {
+  const encoder = new AudioEncoder(path, options);
+  try {
+    encoder.write(audio);
+    encoder.finish();
+    if (path === null) return encoder.bytes();
+  } finally {
+    encoder.close();
+  }
+}
+
+module.exports = {
+  ...native,
+  AudioDecoder,
+  AudioEncoder,
+  AudioConverter,
+  loadAudio,
+  saveAudio,
+};

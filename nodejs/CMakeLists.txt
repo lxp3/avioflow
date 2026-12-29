@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(avioflow_node_build LANGUAGES C CXX)
+set(AVIOFLOW_ENABLE_NODE_JS ON)
+set(AVIOFLOW_BUILD_TESTS OFF)
+add_subdirectory(.. avioflow)

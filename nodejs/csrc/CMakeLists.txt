@@ -1,65 +1,27 @@
-# ============================================================================
-# Node.js Addon for avioflow
-# ============================================================================
-# 
-# This addon uses Node-API (N-API) version 8 for ABI stability.
-# 
-# A single compiled .node file is compatible with:
-#   - Node.js 16.0.0+ (first version with Node-API 8)
-#   - Node.js 18.x, 20.x, 22.x, and future LTS versions
-#   - Electron 28+ (all use Node-API 8)
-#
-# NO separate builds for different Node.js or Electron versions are required!
-#
-# Key Points:
-# 1. We use node-api-headers (not the Node.js internal headers)
-# 2. We define NAPI_VERSION=8 to target a stable ABI
-# 3. We use node-addon-api (C++ wrapper) for cleaner code
-# ============================================================================
-
-# Use fallback paths for node module headers (cmake-js provides CMAKE_JS_INC)
-if(NOT NODE_ADDON_API_DIR)
-    set(NODE_ADDON_API_DIR "${CMAKE_SOURCE_DIR}/nodejs/node_modules/node-addon-api")
+if(NOT CMAKE_JS_INC)
+    find_path(NODE_HEADERS node_api.h PATH_SUFFIXES node REQUIRED)
+    set(CMAKE_JS_INC "${NODE_HEADERS}")
 endif()
-if(NOT NODE_API_HEADERS_DIR)
-    set(NODE_API_HEADERS_DIR "${CMAKE_SOURCE_DIR}/nodejs/node_modules/node-api-headers/include")
+add_library(avioflow_node MODULE bindings.cpp ${CMAKE_JS_SRC})
+target_include_directories(avioflow_node PRIVATE ${CMAKE_JS_INC}
+    "${CMAKE_CURRENT_SOURCE_DIR}/../node_modules/node-addon-api")
+target_link_libraries(avioflow_node PRIVATE avioflow ${CMAKE_JS_LIB})
+target_compile_definitions(avioflow_node PRIVATE NAPI_VERSION=8 NAPI_CPP_EXCEPTIONS
+    NODE_ADDON_API_CPP_EXCEPTIONS_ALL NODE_API_NO_EXTERNAL_BUFFERS_ALLOWED)
+set_target_properties(avioflow_node PROPERTIES
+    PREFIX "" SUFFIX ".node" OUTPUT_NAME avioflow
+    CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<0:>")
+if(MSVC)
+    target_link_options(avioflow_node PRIVATE /DELAYLOAD:node.exe)
+    target_link_libraries(avioflow_node PRIVATE delayimp)
+    if(CMAKE_JS_NODELIB_DEF AND CMAKE_JS_NODELIB_TARGET)
+        execute_process(COMMAND ${CMAKE_AR} /def:${CMAKE_JS_NODELIB_DEF}
+            /out:${CMAKE_JS_NODELIB_TARGET} ${CMAKE_STATIC_LINKER_FLAGS})
+    endif()
+elseif(APPLE)
+    target_link_options(avioflow_node PRIVATE -undefined dynamic_lookup)
+else()
+    target_link_options(avioflow_node PRIVATE "LINKER:--exclude-libs,ALL" "LINKER:--gc-sections")
 endif()
-
-add_library(avioflow_nodejs SHARED bindings.cpp)
-
-set_target_properties(avioflow_nodejs PROPERTIES 
-    PREFIX "" 
-    SUFFIX ".node"
-    OUTPUT_NAME "avioflow"
-    ARCHIVE_OUTPUT_NAME "avioflow_nodejs_import"
-)
-
-target_include_directories(avioflow_nodejs PRIVATE 
-    ${CMAKE_SOURCE_DIR}/avioflow/include
-    ${CMAKE_JS_INC}
-    ${NODE_ADDON_API_DIR}
-    ${NODE_API_HEADERS_DIR}
-)
-
-target_link_libraries(avioflow_nodejs PRIVATE avioflow ${CMAKE_JS_LIB})
-
-# Node-API Configuration for ABI Stability
-# -----------------------------------------
-# NAPI_VERSION=8: Stable ABI, supported since Node.js 16.0.0
-# NAPI_CPP_EXCEPTIONS: Enable C++ exception handling in node-addon-api
-# NAPI_DISABLE_CPP_EXCEPTIONS: Alternative if you prefer error returns
-target_compile_definitions(avioflow_nodejs PRIVATE 
-    NAPI_VERSION=8 
-    NAPI_CPP_EXCEPTIONS
-)
-
-# Print build info
-message(STATUS "")
-message(STATUS "=== Node.js Addon Configuration ===")
-message(STATUS "Node-API Version: 8 (ABI Stable)")
-message(STATUS "Compatibility: Node.js 16+, Electron 28+")
-message(STATUS "node-addon-api: ${NODE_ADDON_API_DIR}")
-message(STATUS "node-api-headers: ${NODE_API_HEADERS_DIR}")
-message(STATUS "===================================")
-message(STATUS "")
 

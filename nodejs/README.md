@@ -1,302 +1,61 @@
-# avioflow (Node.js)
+# Avioflow for Node.js
 
-Node.js bindings for [AvioFlow](https://github.com/lxp3/avioflow), a
-high-performance audio library built on FFmpeg.
+Node-API 8，支持 CommonJS 和 ESM。桌面应用在 Electron 主进程或 Node Worker 中加载。使用 ASAR 时将 `**/*.node` 放入 unpacked 目录。
 
-The package wraps the same C++ core as the Python, Java, Rust and WebAssembly
-bindings, through a Node-API addon. FFmpeg is bundled in the platform package,
-so there is nothing to install or locate at runtime.
+```js
+import av from "avioflow";
+// CommonJS 使用 const av = require("avioflow")
 
-## Install
-
-```bash
-npm install avioflow
-```
-
-The native binary is selected automatically from a platform-specific optional
-dependency (`@lxp3/linux-x64`, `@lxp3/darwin-arm64`, and so on).
-
-### Compatibility
-
-| Runtime | Version | Support |
-| ------- | ------- | ------- |
-| Node.js | 16, 18, 20, 22+ | Native, via Node-API 8 |
-| Electron | 28+ | Supported, no rebuild needed |
-| Platforms | x64, arm64 | Linux, macOS, Windows |
-
-Node-API 8 is ABI-stable, so one binary works across Node.js and Electron
-versions without recompiling.
-
-## Conventions
-
-- **Samples are `Float32Array[]`**, one array per channel: `samples[channel]`
-  holds that channel's data, and every channel has the same length.
-- **Failures throw.** A source that cannot be opened or decoded throws an
-  `Error` carrying the message from the native layer.
-- **Unset options preserve the source format.** Omitting a rate or channel
-  count, or passing `-1`, keeps whatever the input has.
-
-## Quick start
-
-```javascript
-import avioflow from 'avioflow';
-
-const { metadata, samples } = avioflow.load('audio.mp3', {
-    outputSampleRate: 16000,
-    outputNumChannels: 1,
+const info = av.probe("speech.wav");
+const audio = av.loadAudio("speech.wav", {
+  dtype: "s16", sampleRate: 16000, channels: 1, start: 0.5, stop: 2
 });
-
-console.log(`${metadata.duration}s at ${metadata.sampleRate} Hz`);
-console.log(`${samples.length} channels x ${samples[0].length} samples`);
-```
-
-CommonJS works too: `const avioflow = require('avioflow');`
-
-## Module functions
-
-| Function | Returns | Description |
-| -------- | ------- | ----------- |
-| `load(path, options?)` | `{metadata, samples}` | Open and decode everything in one call. |
-| `loadAsync(path, options?)` | `Promise<{metadata, samples}>` | Same, off the event loop. |
-| `save(path, samples, options?)` | `void` | Write samples to a file. |
-| `getWaveform(path, samplesPerPixel)` | `{metadata, min, max}` | Min/max summary for visualization. |
-| `resample(samples, inputSampleRate, outputSampleRate, outputNumChannels?)` | `Float32Array[]` | Resample a complete buffer. |
-| `listAudioDevices()` | `DeviceInfo[]` | Enumerate audio devices. |
-| `setLogLevel(level)` | `void` | FFmpeg verbosity. |
-| `getSupportedDecoders()` | `string[]` | Available decoders, e.g. `"mp3"`. |
-| `getSupportedEncoders()` | `string[]` | Available encoders, e.g. `"pcm_s16le"`. |
-| `getSupportedInputFormats()` | `string[]` | Available demuxers. |
-| `getSupportedOutputFormats()` | `string[]` | Available muxers. |
-
-`load` blocks the event loop for the duration of the decode. In a server, prefer
-`loadAsync`.
-
-## Decoding
-
-### `AudioDecoder`
-
-```javascript
-const decoder = new avioflow.AudioDecoder({
-    outputSampleRate: 16000,   // resample; omit to keep the source rate
-    outputNumChannels: 1,      // remix; omit to keep the source channels
-    inputFormat: 's16le',      // required for streaming
-    inputSampleRate: 48000,    // required for raw PCM streaming
-    inputChannels: 2,          // required for raw PCM streaming
+av.saveAudio("clip.flac", audio);
+av.transcodeAudio("speech.wav", "speech.ogg", {
+  codec: "libopus", bitRate: 32000, compressionLevel: 5,
+  codecOptions: { vbr: "constrained" }
 });
 ```
 
-| Method | Returns | Description |
-| ------ | ------- | ----------- |
-| `loadFile(source)` | `Metadata` | Open a path, URL or device. |
-| `loadBuffer(buffer)` | `Metadata` | Open complete file bytes in memory. |
-| `feed(buffer)` | `void` | Push encoded bytes for streaming decode. |
-| `flush()` | `void` | Mark streaming input complete. |
-| `getSamples(startSeconds?, stopSeconds?)` | `Float32Array[]` | Decode `[start, stop)` in seconds. |
-| `getFrame()` | `Float32Array[] \| null` | Decode one frame; `null` at end of stream. |
-| `isFinished()` | `boolean` | Whether the stream is exhausted. |
-| `getMetadata()` | `Metadata` | Current stream metadata. |
+`Audio.samples` 是交错排列的 TypedArray。`frames` 为每个声道的采样点数。支持 auto、u8、s16、s32、s64、f32、f64。auto 保留解码采样类型。时间单位为秒，区间包含起点，不含终点。libopus 默认复杂度 10、vbr 为 on。
 
-### Offline decoding
+## 分块读取
 
-```javascript
-const decoder = new avioflow.AudioDecoder({ outputSampleRate: 44100 });
-const metadata = decoder.loadFile('audio.wav');
-const samples = decoder.getSamples();
-```
-
-`loadFile` reports the *source* stream. The resampler is not configured until
-the first frame is decoded, so when `outputSampleRate` is set the new rate
-appears in `getMetadata()` after decoding rather than in what `loadFile`
-returns.
-
-### Time-range decoding
-
-```javascript
-const decoder = new avioflow.AudioDecoder();
-decoder.loadFile('audio.mp3');
-
-// Seconds 10.3 through 20.3, exclusive of the end
-const window = decoder.getSamples(10.3, 20.3);
-
-// From 30s to the end
-const tail = decoder.getSamples(30.0);
-```
-
-Each call seeks independently, so one decoder can serve many ranges. Range
-decoding requires offline mode; in stream mode `getSamples()` drains whatever is
-currently buffered and the range arguments do not apply.
-
-### Frame-by-frame
-
-```javascript
-const decoder = new avioflow.AudioDecoder();
-decoder.loadFile('audio.mp3');
-
-let frame;
-let total = 0;
-while ((frame = decoder.getFrame()) !== null) {
-    total += frame[0].length;
+```js
+const decoder = new av.AudioDecoder("input.flac", { dtype: "f32" });
+try {
+  decoder.seek(60);
+  const clip = decoder.readAll(62);
+  const next = decoder.read();
+} finally {
+  decoder.close();
 }
 ```
 
-### Streaming decode
+`readAll(stop)` 使用绝对截止时间。文件结束时 `read()` 返回 null。推流用 `AudioDecoder.stream({inputFormat:"s16le",inputSampleRate:16000,inputChannels:1})`，通过 `feed(bytes)` 追加数据，`read()` 返回 undefined 时继续喂入。输入结束调用 `finishInput()` 并读取至 null。
 
-```javascript
-const decoder = new avioflow.AudioDecoder({
-    inputFormat: 's16le',
-    inputSampleRate: 48000,
-    inputChannels: 2,
-});
+`AudioEncoder` 接受文件路径或 null。逐块调用 `write(audio)`，调用 `finish()` 后内存编码器可通过 `bytes()` 取结果。`AudioConverter.process()` 逐块转换，循环调用 `finish()` 直到返回 null。使用完毕调用 `close()`。
 
-socket.on('data', (chunk) => {
-    decoder.feed(chunk);
-    const samples = decoder.getSamples();
-    if (samples.length > 0) processAudio(samples);
-});
+`extractAudio`、`replaceAudio` 和 `appendAudio` 默认复制音轨，指定 codec 时转码。通过 `capabilities("encoders")` 查询编码器。所有操作同步执行，长任务放入 Worker。完整参数见 [类型声明](src/index.d.ts)。
 
-socket.on('end', () => {
-    decoder.flush();                       // then drain the remainder
-    const remaining = decoder.getSamples();
-    if (remaining.length > 0) processAudio(remaining);
-});
+## 构建
+
+在 avioflow 根目录执行，构建环境使用 Node.js 22 和 CMake 3.20 或更高版本。
+
+```sh
+npm ci --prefix nodejs --ignore-scripts
+npm --prefix nodejs run build -- --CDFFMPEG_ROOT=/path/to/static-sdk
+AVIOFLOW_BINDINGS_PATH="$PWD/build-nodejs/bin/avioflow.node" npm --prefix nodejs test
 ```
 
-`flush()` discards nothing. It marks input complete so buffered bytes and
-codec-delayed frames can still be drained. For raw PCM input, also set
-`inputSampleRate` and `inputChannels`.
+Linux 的 FFmpeg 和所有第三方静态库都要使用 `-fPIC`。用 `FFMPEG_ROOT=/path/to/static-sdk bash nodejs/scripts/build-linux.sh` 在 manylinux_2_28 中构建并检查 glibc 符号版本。省略 FFMPEG_ROOT 时使用 CMake 配置的 SDK。
 
-## Encoding
+平台包路径为 `nodejs/npm-packages/@lxp3/<platform>-<arch>/avioflow.node`，对应 Node 的 process.platform 和 process.arch。主包按当前进程架构加载平台包。本地联调可设置 AVIOFLOW_BINDINGS_PATH 指向原生模块绝对路径。
 
-```javascript
-avioflow.save('out.wav', samples, {
-    containerFormat: 'wav',
-    codecName: 'pcm_s16le',
-    sampleRate: 16000,
-});
-```
+## Node-API 运行包
 
-### `AudioWriteOptions`
+在主库根目录运行 `node nodejs/scripts/package-runtime.mjs`。脚本读取 `version.txt`，将 JavaScript 接口、类型声明和当前平台的原生模块打包到 `build-nodejs/release`，同时生成同名的 `.sha256` 校验文件。
 
-| Field | Common values |
-| ----- | ------------- |
-| `codecName` | `"pcm_s16le"`, `"flac"`, `"aac"`, `"libmp3lame"`, `"libopus"` |
-| `containerFormat` | `"wav"`, `"flac"`, `"mp4"`, `"ogg"`, `"adts"` |
-| `sampleFormat` | `"s16"`, `"s32"`, `"flt"`, `"fltp"` |
-| `sampleRate` | 8000, 16000, 44100, 48000 |
-| `numChannels` | 1, 2 |
-| `bitRate` | 128000, 192000, 320000 |
-| `overwrite` | Defaults to `true` |
+推送与 `version.txt` 一致的 `v<版本>-node` 标签后，Node-API 工作流在 Linux、macOS 和 Windows 的 x64、arm64 上构建。测试通过后将六个运行包和校验文件发布到 GitHub Releases。手动运行工作流只生成 Actions 构建产物。
 
-Unset fields are inferred from the container and the input samples.
-
-## Resampling
-
-Two entry points: `resample` for a buffer held in full, `AudioResampler` for
-audio arriving in chunks. Both work on any `Float32Array[]`, not only avioflow
-output.
-
-To resample *while decoding*, pass `outputSampleRate` to `AudioDecoder` instead;
-that avoids a second pass over the samples.
-
-### One-shot
-
-```javascript
-const downsampled = avioflow.resample(samples, 44100, 16000);
-const mono = avioflow.resample(samples, 44100, 16000, 1);
-```
-
-### Chunked
-
-```javascript
-const resampler = new avioflow.AudioResampler({
-    inputSampleRate: 44100,
-    outputSampleRate: 16000,
-});
-
-const parts = [];
-for (const chunk of chunks) parts.push(resampler.process(chunk));
-parts.push(resampler.flush());     // else the tail is lost
-```
-
-`flush()` is not optional. The resampler holds back the last few milliseconds to
-keep filter continuity, and skipping the flush discards them. Filter state
-carries across `process` calls, so chunked output matches a one-shot conversion
-sample for sample — calling `resample` per chunk instead would introduce a
-discontinuity at every boundary.
-
-`outputNumChannels()` returns 0 until the first `process` call reveals the input
-channel count. The channel count must not change between calls.
-
-## Waveform summaries
-
-For drawing a waveform, decoding every sample is wasteful. `getWaveform`
-decodes at a reduced rate and returns per-column minima and maxima:
-
-```javascript
-const { metadata, min, max } = avioflow.getWaveform('audio.mp3', 512);
-
-// min[channel][column] and max[channel][column] bound each pixel column
-for (let i = 0; i < min[0].length; i++) {
-    drawColumn(i, min[0][i], max[0][i]);
-}
-```
-
-`samplesPerPixel` is the zoom level: how many source samples collapse into one
-column.
-
-## Metadata
-
-| Field | Type | Description |
-| ----- | ---- | ----------- |
-| `duration` | `number` | Seconds; 0 for live streams. |
-| `numSamples` | `number` | Samples per channel; updated at EOF for streams. |
-| `sampleRate` | `number` | Hz. |
-| `numChannels` | `number` | 1 for mono, 2 for stereo. |
-| `sampleFormat` | `string` | Source format, e.g. `"fltp"`. |
-| `codec` | `string` | Decoder name, e.g. `"mp3float"`. |
-| `bitRate` | `number` | Bits per second. |
-| `container` | `string` | Container format, e.g. `"mp3"`. |
-
-Note `codec` is the FFmpeg *decoder* name, so an MP3 file reports
-`"mp3float"` while `container` reports `"mp3"`.
-
-## Devices and diagnostics
-
-```javascript
-avioflow.listAudioDevices().forEach((dev) => {
-    console.log(`${dev.isOutput ? 'Output' : 'Input'}: ${dev.name} (${dev.description})`);
-});
-
-// Open a device by passing its name as the source
-const decoder = new avioflow.AudioDecoder();
-decoder.loadFile('audio=Microphone');
-
-avioflow.setLogLevel('debug');   // quiet, error, warning, info, debug, trace
-```
-
-## TypeScript
-
-Type definitions ship with the package; no `@types` install is needed.
-
-```typescript
-import avioflow, { Metadata, AudioDecoderOptions } from 'avioflow';
-```
-
-## Build from source
-
-```bash
-cd nodejs && npm install && npx cmake-js compile
-```
-
-Building compiles the C++ core, so the host needs a C++17 compiler and CMake
-3.20 or newer. FFmpeg is fetched automatically during the CMake configure step.
-
-Run the tests against a checkout:
-
-```bash
-node nodejs/tests/test-offline-load.js public/wavs/TownTheme.mp3
-```
-
-## License
-
-MIT
+运行包命名为 `avioflow-node-v<版本>-<platform>-<arch>.tar.gz`。在应用目录中将其解压到 `node_modules`，即可通过 `require("avioflow")` 或 `import av from "avioflow"` 加载。

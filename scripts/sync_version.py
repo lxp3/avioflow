@@ -113,6 +113,17 @@ def sync_node_package() -> None:
             optional_deps = root_pkg.setdefault("optionalDependencies", {})
             for package_name in node_platform_packages:
                 optional_deps[package_name] = VERSION
+                platform = json.loads(
+                    (ROOT / "nodejs" / "npm-packages" / package_name / "package.json").read_text()
+                )
+                data["packages"][f"node_modules/{package_name}"] = {
+                    "version": VERSION,
+                    "os": platform["os"],
+                    "cpu": platform["cpu"],
+                    "license": platform["license"],
+                    "optional": True,
+                    "resolved": f"file:npm-packages/{package_name}",
+                }
 
         for package in data.get("packages", {}).values():
             if not isinstance(package, dict):

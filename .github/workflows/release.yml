@@ -1,7 +1,7 @@
 name: Native release
 on:
   push:
-    tags: ['v*', '!v*-py']
+    tags: ['v*', '!v*-py', '!v*-node']
   workflow_dispatch:
     inputs:
       tag:

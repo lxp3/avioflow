@@ -1,18 +1,40 @@
 #include "encoder.h"
 using namespace avf;
-AvfEncoder::AvfEncoder(const char *path, AvfEncodeOptions o)
-    : mux(path, o), options(o), name(o.codec ? o.codec : "") {
+AvfEncoder::AvfEncoder(const char *path, AvfEncodeOptions o,
+                       const AvfCodecOptions *params)
+    : mux(path, o), options(o) {
   require(o.bit_rate >= 0, "negative bit rate");
   require(!o.codec || *o.codec, "empty codec");
-}
-void AvfEncoder::init(AvfAudioFormat in) {
-  auto *c = name.empty() ? avcodec_find_encoder(mux.ctx->oformat->audio_codec)
-                         : avcodec_find_encoder_by_name(name.c_str());
+  auto *c = o.codec ? avcodec_find_encoder_by_name(o.codec)
+                    : avcodec_find_encoder(mux.ctx->oformat->audio_codec);
   require(c && c->type == AVMEDIA_TYPE_AUDIO, "audio encoder unavailable",
           AVF_ERROR_UNSUPPORTED);
+  encoder = codec(c);
+  const AvfCodecOptions defaults = AVF_CODEC_OPTIONS_INIT;
+  const auto &config = params ? *params : defaults;
+  const bool opus = !std::strcmp(c->name, "libopus");
+  const int level = config.compression_level;
+  require(level >= -1 && (!opus || level <= 10), "invalid compression_level");
+  if (level >= 0)
+    encoder->compression_level = level;
+
+  auto set = [&](const char *key, const char *value) {
+    require(key && *key && value, "invalid codec option");
+    int err = c->priv_class && encoder->priv_data
+                  ? av_opt_set(encoder->priv_data, key, value, 0)
+                  : AVERROR_OPTION_NOT_FOUND;
+    if (err < 0)
+      check(err, (std::string("codec option ") + key).c_str(),
+            AVF_ERROR_INVALID_ARGUMENT);
+  };
+  require(!config.count || config.items, "missing codec options");
+  for (size_t i = 0; i < config.count; ++i)
+    set(config.items[i].key, config.items[i].value);
+}
+void AvfEncoder::init(AvfAudioFormat in) {
+  auto *c = encoder->codec;
   input = in;
   output = resolve(in, options.output);
-  encoder = codec(c);
   encoder->sample_rate = output.sample_rate;
   encoder->time_base = {1, output.sample_rate};
   if (output.channel_mask)
@@ -151,7 +173,7 @@ void AvfEncoder::write(const AvfAudioView &v) {
   require(!finished && !failed, "encoder closed", AVF_ERROR_INVALID_STATE);
   validate(v);
   failed = true;
-  if (!encoder)
+  if (!stream)
     init(v.format);
   require(same(input, v.format), "encoder input changed");
   for (int64_t offset = 0; offset < v.frames;) {
@@ -167,7 +189,7 @@ void AvfEncoder::write(const AvfAudioView &v) {
 void AvfEncoder::finish() {
   if (finished)
     return;
-  require(encoder && !failed, "no valid encoder input",
+  require(stream && !failed, "no valid encoder input",
           AVF_ERROR_INVALID_STATE);
   failed = true;
   if (converter)
